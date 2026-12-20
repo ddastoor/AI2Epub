@@ -1,13 +1,17 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Archive,
+  Cloud,
   Database,
   Download,
   ExternalLink,
   Info,
+  LogOut,
   Moon,
   Plus,
+  RefreshCw,
   Shield,
+  Smartphone,
   Sparkles,
   Sun,
   Trash2,
@@ -31,9 +35,14 @@ import {
   createWorkspaceBackupZip,
   restoreWorkspaceBackupZip,
 } from '@/core/backup/backup-engine';
+import { ANDROID_RELEASE_SHA1 } from '@/core/sync/google-drive-sync';
+import {
+  subscribePwaInstallAvailability,
+  triggerPwaInstallPrompt,
+} from '@/platform/web/pwa-register';
 import { useApp } from '@/core/store/AppContext';
 import { getPlatformServices } from '@/platform';
-import { createId, formatBytes } from '@/core/utils/ids';
+import { createId, formatBytes, formatRelativeDate } from '@/core/utils/ids';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -44,9 +53,35 @@ export const SettingsView: React.FC = () => {
     storageStats,
     vaultStatus,
     isAndroidNative,
+    driveConnected,
+    driveSyncing,
+    signInGoogleDrive,
+    syncWithGoogleDrive,
+    signOutGoogleDrive,
     pushToast,
     reloadAllData,
   } = useApp();
+
+  const [pwaCanInstall, setPwaCanInstall] = useState(false);
+  const [driveClientIdDraft, setDriveClientIdDraft] = useState(
+    () => preferences.googleDriveSync?.clientId || '',
+  );
+  const [showDriveSetupGuide, setShowDriveSetupGuide] = useState(false);
+
+  useEffect(() => {
+    setDriveClientIdDraft(preferences.googleDriveSync?.clientId || '');
+  }, [preferences.googleDriveSync?.clientId]);
+
+  useEffect(() => {
+    if (isAndroidNative) return;
+    return subscribePwaInstallAvailability(setPwaCanInstall);
+  }, [isAndroidNative]);
+
+  const failoverCfg = preferences.autoFailoverConfig ?? {
+    enabled: false,
+    preferBackupKey: true,
+    fallbackToLighterModel: true,
+  };
 
   const [newPersonaName, setNewPersonaName] = useState('');
   const [newPersonaDesc, setNewPersonaDesc] = useState('');
@@ -496,6 +531,262 @@ export const SettingsView: React.FC = () => {
             </div>
           </div>
         </section>
+
+        {/* Opt-In Transparent Auto-Failover Rules */}
+        <section
+          data-testid="settings-autofailover-section"
+          className="rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-5 space-y-3"
+        >
+          <div className="flex items-center gap-2">
+            <RefreshCw className="w-4 h-4 text-indigo-500" />
+            <h2 className="text-sm font-semibold">Auto-Failover Rules (Opt-In &amp; Transparent)</h2>
+          </div>
+          <p className="text-xs text-[var(--text-secondary)]">
+            By default, AI-to-EPUB <strong>never</strong> silently changes your API key or model —
+            if you hit a rate limit (429) or run out of credits (402), it pauses and shows one-tap
+            recovery buttons. Enable this option if you prefer automatic single-hop failover with a
+            visible badge on every failover reply.
+          </p>
+          <div className="space-y-2 text-xs">
+            <label className="flex items-center gap-2 font-semibold cursor-pointer">
+              <input
+                type="checkbox"
+                checked={failoverCfg.enabled}
+                data-testid="autofailover-enabled-checkbox"
+                onChange={(e) =>
+                  updatePreferences({
+                    autoFailoverConfig: { ...failoverCfg, enabled: e.target.checked },
+                  })
+                }
+                className="rounded text-indigo-600"
+              />
+              <span>Enable automatic transparent failover on 429 / out-of-credits errors</span>
+            </label>
+            <div className={`pl-5 space-y-1.5 ${failoverCfg.enabled ? '' : 'opacity-50'}`}>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!failoverCfg.enabled}
+                  checked={failoverCfg.preferBackupKey}
+                  data-testid="autofailover-backup-key-checkbox"
+                  onChange={(e) =>
+                    updatePreferences({
+                      autoFailoverConfig: { ...failoverCfg, preferBackupKey: e.target.checked },
+                    })
+                  }
+                  className="rounded text-indigo-600"
+                />
+                <span>1. Prefer a backup API key configured for the same provider</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={!failoverCfg.enabled}
+                  checked={failoverCfg.fallbackToLighterModel}
+                  data-testid="autofailover-lighter-model-checkbox"
+                  onChange={(e) =>
+                    updatePreferences({
+                      autoFailoverConfig: {
+                        ...failoverCfg,
+                        fallbackToLighterModel: e.target.checked,
+                      },
+                    })
+                  }
+                  className="rounded text-indigo-600"
+                />
+                <span>2. Otherwise fall back to a lighter/lower-cost model on the same key</span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        {/* Optional Zero-Backend Google Drive appDataFolder Cloud Sync */}
+        <section
+          data-testid="settings-cloud-sync-section"
+          className="rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Cloud className="w-4 h-4 text-indigo-500" />
+              <h2 className="text-sm font-semibold">
+                Optional Cloud Sync — Google Drive (Zero-Backend)
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowDriveSetupGuide((v) => !v)}
+              className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+            >
+              {showDriveSetupGuide ? 'Hide OAuth Setup Guide' : '5-Minute OAuth Setup Guide'}
+            </button>
+          </div>
+          <p className="text-xs text-[var(--text-secondary)]">
+            AI-to-EPUB stays <strong>100% local-first and works offline</strong> by default. If you
+            want to sync conversations, settings, and EPUB Library editions across your laptop and
+            phone using your own private Google Drive <code>appDataFolder</code> (invisible to other
+            apps), enter your Google Cloud OAuth Client ID below.{' '}
+            <strong>Raw API keys are NEVER uploaded to Google Drive.</strong>
+          </p>
+
+          {showDriveSetupGuide && (
+            <div className="p-3 rounded-xl bg-[var(--surface-elevated)] border border-indigo-500/30 text-xs space-y-1.5 text-[var(--text-secondary)]">
+              <div className="font-semibold text-[var(--text-primary)]">
+                Quick Setup in Google Cloud Console (Free, Zero Server Required):
+              </div>
+              <ol className="list-decimal pl-5 space-y-1">
+                <li>
+                  Create or open a project in Google Cloud Console and enable the{' '}
+                  <strong>Google Drive API</strong>.
+                </li>
+                <li>
+                  Under <strong>OAuth consent screen</strong>, add yourself as a Test User and add
+                  scope <code>https://www.googleapis.com/auth/drive.appdata</code>.
+                </li>
+                <li>
+                  Create a <strong>Web application</strong> OAuth 2.0 Client ID with Authorized
+                  JavaScript Origin: <code>https://ddastoor.github.io</code>.
+                </li>
+                <li>
+                  (Optional for Android OAuth) Release APK SHA-1 fingerprint:{' '}
+                  <code className="break-all">{ANDROID_RELEASE_SHA1}</code>
+                </li>
+              </ol>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="flex-1 min-w-[220px]">
+              <label className="block text-xs font-medium mb-1">
+                Google Cloud OAuth 2.0 Client ID
+              </label>
+              <input
+                type="text"
+                value={driveClientIdDraft}
+                onChange={(e) => setDriveClientIdDraft(e.target.value)}
+                placeholder="1234567890-xxxxxxxx.apps.googleusercontent.com"
+                data-testid="gdrive-client-id-input"
+                className="w-full px-3 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs font-mono"
+              />
+            </div>
+            <button
+              type="button"
+              data-testid="gdrive-save-client-btn"
+              onClick={() => {
+                updatePreferences({
+                  googleDriveSync: {
+                    clientId: driveClientIdDraft.trim(),
+                    syncEpubBinaries: preferences.googleDriveSync?.syncEpubBinaries ?? true,
+                    lastSyncedAt: preferences.googleDriveSync?.lastSyncedAt,
+                  },
+                });
+                pushToast({ kind: 'success', title: 'Saved Google OAuth Client ID' });
+              }}
+              className="px-3.5 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:border-indigo-400 text-xs font-semibold cursor-pointer"
+            >
+              Save Client ID
+            </button>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={preferences.googleDriveSync?.syncEpubBinaries ?? true}
+              data-testid="gdrive-sync-binaries-checkbox"
+              onChange={(e) =>
+                updatePreferences({
+                  googleDriveSync: {
+                    clientId: driveClientIdDraft.trim(),
+                    syncEpubBinaries: e.target.checked,
+                    lastSyncedAt: preferences.googleDriveSync?.lastSyncedAt,
+                  },
+                })
+              }
+              className="rounded text-indigo-600"
+            />
+            <span>Sync immutable EPUB ebook files in addition to conversations &amp; settings</span>
+          </label>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {!driveConnected ? (
+              <button
+                type="button"
+                disabled={!driveClientIdDraft.trim()}
+                onClick={signInGoogleDrive}
+                data-testid="gdrive-signin-btn"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                <span>Sign in with Google Drive</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={driveSyncing}
+                  onClick={() => syncWithGoogleDrive()}
+                  data-testid="gdrive-sync-now-btn"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${driveSyncing ? 'animate-spin' : ''}`} />
+                  <span>{driveSyncing ? 'Syncing...' : 'Sync Now (Bi-Directional Merge)'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={signOutGoogleDrive}
+                  data-testid="gdrive-signout-btn"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-subtle)] text-xs font-medium cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              </>
+            )}
+            {preferences.googleDriveSync?.lastSyncedAt && (
+              <span className="text-xs text-[var(--text-secondary)]">
+                Last synced: {formatRelativeDate(preferences.googleDriveSync.lastSyncedAt)}
+              </span>
+            )}
+          </div>
+        </section>
+
+        {/* Installable Offline PWA Card (Web Only) */}
+        {!isAndroidNative && (
+          <section
+            data-testid="settings-pwa-section"
+            className="rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-5 space-y-2.5"
+          >
+            <div className="flex items-center gap-2">
+              <Smartphone className="w-4 h-4 text-indigo-500" />
+              <h2 className="text-sm font-semibold">Installable Offline Web App (PWA)</h2>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)]">
+              AI-to-EPUB caches its app shell offline via Service Worker so you can browse old
+              conversations, read in Reader Mode, and export EPUB ebooks even on a flight without
+              internet access.
+            </p>
+            {pwaCanInstall ? (
+              <button
+                type="button"
+                data-testid="pwa-install-btn"
+                onClick={async () => {
+                  const outcome = await triggerPwaInstallPrompt();
+                  if (outcome === 'accepted') {
+                    pushToast({ kind: 'success', title: 'AI-to-EPUB installed as standalone app!' });
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Install AI-to-EPUB App</span>
+              </button>
+            ) : (
+              <div className="text-xs text-[var(--text-secondary)]">
+                Use your browser&apos;s <strong>Install App</strong> / <strong>Add to Home Screen</strong>{' '}
+                menu anytime to run AI-to-EPUB full-screen offline.
+              </div>
+            )}
+          </section>
+        )}
 
         <section className="rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-5 space-y-3">
           <div className="flex items-center gap-2">

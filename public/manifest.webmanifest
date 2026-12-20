@@ -1,0 +1,26 @@
+{
+  "name": "AI-to-EPUB — Multi-Model AI Chat & Ebook Publisher",
+  "short_name": "AI-to-EPUB",
+  "description": "Local-first multi-model AI chat hub and universal EPUB 3 ebook creator for Kindle, Kobo, and all EPUB-compatible e-readers.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f172a",
+  "theme_color": "#4f46e5",
+  "categories": ["productivity", "books", "education", "utilities"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

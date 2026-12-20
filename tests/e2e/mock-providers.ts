@@ -10,7 +10,9 @@ export interface CapturedApiCall {
 
 export interface MockRouterController {
   calls: CapturedApiCall[];
-  setForceError(config: { provider?: string; status: number; message: string } | null): void;
+  setForceError(
+    config: { provider?: string; onlyKey?: string; status: number; message: string } | null,
+  ): void;
   setSlowStream(delayMs: number): void;
 }
 
@@ -25,7 +27,7 @@ function makeSseBody(events: string[]): string {
  */
 export async function installMockProviderRoutes(page: Page): Promise<MockRouterController> {
   const calls: CapturedApiCall[] = [];
-  let forceError: { provider?: string; status: number; message: string } | null = null;
+  let forceError: { provider?: string; onlyKey?: string; status: number; message: string } | null = null;
   let slowStreamDelayMs = 0;
 
   const record = (
@@ -61,7 +63,11 @@ export async function installMockProviderRoutes(page: Page): Promise<MockRouterC
         body: JSON.stringify({ error: { message: 'API key not valid.' } }),
       });
     }
-    if (forceError && (!forceError.provider || forceError.provider === 'gemini')) {
+    if (
+      forceError &&
+      (!forceError.provider || forceError.provider === 'gemini') &&
+      (!forceError.onlyKey || entry.headers['x-goog-api-key'] === forceError.onlyKey)
+    ) {
       return route.fulfill({
         status: forceError.status,
         contentType: 'application/json',

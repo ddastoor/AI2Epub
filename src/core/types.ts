@@ -227,6 +227,8 @@ export interface ChatMessage {
   suggestedBackupAccountId?: string;
   /** Whether the user starred/bookmarked this message for quick reference or highlights export */
   isStarred?: boolean;
+  /** Transparent badge explaining when opt-in Auto-Failover switched keys or models */
+  failoverNote?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -346,6 +348,23 @@ export interface SystemPromptPersona {
   isBuiltin?: boolean;
 }
 
+export interface AutoFailoverConfig {
+  /** Strictly opt-in: false by default so models/keys never switch automatically unless enabled */
+  enabled: boolean;
+  /** Try another configured API key for the same provider when hitting 429/402 */
+  preferBackupKey: boolean;
+  /** Fall back to a lighter/lower-cost model on the same key when hitting 429/402 */
+  fallbackToLighterModel: boolean;
+}
+
+export interface GoogleDriveSyncConfig {
+  /** User-supplied Google Cloud OAuth 2.0 Client ID for zero-backend Drive appDataFolder sync */
+  clientId: string;
+  /** Also sync immutable EPUB binaries alongside conversations, settings, and library metadata */
+  syncEpubBinaries: boolean;
+  lastSyncedAt?: string;
+}
+
 export interface AppPreferences {
   theme: 'system' | 'light' | 'dark';
   /** User-configurable UI font scale multiplier (0.85 to 1.50, default 1.0) combined with dynamic viewport scaling */
@@ -364,6 +383,10 @@ export interface AppPreferences {
   customFollowUpChips?: string[];
   /** Last EPUB export customization settings remembered for effortless re-exports */
   lastEpubSettings?: Partial<EpubExportSettings>;
+  /** Opt-in transparent auto-failover rules on 429/out-of-credits */
+  autoFailoverConfig?: AutoFailoverConfig;
+  /** Optional zero-backend Google Drive appDataFolder cloud sync configuration */
+  googleDriveSync?: GoogleDriveSyncConfig;
   vaultPassphraseEnabled: boolean;
 }
 

@@ -47,6 +47,16 @@ import {
   generateValidatedEpub,
   type GeneratedEpubArtifact,
 } from '@/core/epub/epub-generator';
+import {
+  requestGoogleDriveAccessToken,
+  revokeGoogleDriveAccessToken,
+  syncWorkspaceWithGoogleDrive,
+  type GoogleDriveSyncResult,
+} from '@/core/sync/google-drive-sync';
+import {
+  consumeAndroidSharedIntent,
+  subscribeAndroidSharedIntent,
+} from '@/platform/android/capacitor-plugins';
 import { createId, maskApiKey, nowIso } from '@/core/utils/ids';
 import { getPlatformServices } from '@/platform';
 import type {
@@ -266,6 +276,15 @@ interface AppContextValue {
   ) => Promise<DeliveryResult>;
   getEditionBytes: (edition: EpubEdition) => Promise<Uint8Array | null>;
 
+  // Incoming Android Share-to-AI-to-EPUB & Optional Google Drive Sync
+  incomingSharedContent: { text: string; subject?: string } | null;
+  clearIncomingSharedContent: () => void;
+  driveConnected: boolean;
+  driveSyncing: boolean;
+  signInGoogleDrive: () => Promise<void>;
+  syncWithGoogleDrive: (overrideAccessToken?: string) => Promise<GoogleDriveSyncResult | null>;
+  signOutGoogleDrive: () => void;
+
   // Toasts & Reload
   toasts: ToastNotice[];
   pushToast: (toast: Omit<ToastNotice, 'id'>) => void;
@@ -315,7 +334,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activePersonaId, setActivePersonaId] = useState<string>('balanced');
   const [readerMode, setReaderMode] = useState<boolean>(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
+  const [incomingSharedContent, setIncomingSharedContent] = useState<{
+    text: string;
+    subject?: string;
+  } | null>(null);
+  const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
+  const [driveTokenExpiresAt, setDriveTokenExpiresAt] = useState<number>(0);
+  const [driveSyncing, setDriveSyncing] = useState<boolean>(false);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
+
+  // Listen for incoming Android "Share to AI-to-EPUB" text/URL intents
+  useEffect(() => {
+    if (!isAndroidNative) return;
+    let cleanup = () => {};
+    void consumeAndroidSharedIntent().then((shared) => {
+      if (shared) {
+        setIncomingSharedContent(shared);
+        setActiveNav('chat');
+      }
+    });
+    void subscribeAndroidSharedIntent((shared) => {
+      setIncomingSharedContent(shared);
+      setActiveNav('chat');
+    }).then((unsub) => {
+      cleanup = unsub;
+    });
+    return () => cleanup();
+  }, [isAndroidNative]);
 
   // Global Ctrl+K / Cmd+K Command Palette & Escape Reader Mode keyboard shortcuts
   useEffect(() => {
@@ -1716,6 +1761,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         modelId?: string;
         thinkingSelection?: ThinkingSelection;
         modelDef?: ModelDefinition;
+        isFailoverRetry?: boolean;
+        failoverNote?: string;
       },
     ) => {
       const targetAccountId = override?.accountId ?? activeAccountId;
@@ -1774,6 +1821,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         modelId: modelDef.modelId,
         modelDisplayNameSnapshot: modelDef.displayName,
         thinkingConfigUsed: validatedThinking,
+        failoverNote: override?.failoverNote,
         status: 'streaming',
         createdAt: now,
         updatedAt: now,
@@ -1796,6 +1844,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let accReasoning = '';
       let lastUsage = assistantPlaceholder.usageMetadata;
       let lastFlushTs = Date.now();
+      let handedOffToFailover = false;
 
       try {
         const adapter = getProviderAdapter(activeProviderId);
@@ -1977,6 +2026,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               a.lastHealthStatus !== 'invalid',
           );
           suggestedBackupAccountId = backupAcc?.id;
+
+          // Strictly OPT-IN Transparent Auto-Failover (max 1 hop, visibly badged on the reply)
+          const failoverCfg = preferences.autoFailoverConfig;
+          if (failoverCfg?.enabled && !override?.isFailoverRetry) {
+            if (failoverCfg.preferBackupKey && backupAcc) {
+              const note = `Auto-failover: switched key "${account.label}" → "${backupAcc.label}" (${err.code.replace('_', ' ')})`;
+              await storage.deleteMessage(conv.id, assistantMsgId);
+              handedOffToFailover = true;
+              setActiveAccountId(backupAcc.id);
+              pushToast({
+                kind: 'info',
+                title: 'Auto-Failover Activated',
+                detail: note,
+              });
+              await runAssistantTurn(conv, historyBeforeAssistant, {
+                accountId: backupAcc.id,
+                modelId: modelDef.modelId,
+                thinkingSelection: validatedThinking,
+                isFailoverRetry: true,
+                failoverNote: note,
+              });
+              return;
+            }
+            if (failoverCfg.fallbackToLighterModel && lighter) {
+              const note = `Auto-failover: switched model ${modelDef.displayName} → ${lighter.displayName} (${err.code.replace('_', ' ')})`;
+              await storage.deleteMessage(conv.id, assistantMsgId);
+              handedOffToFailover = true;
+              setActiveModelId(lighter.modelId);
+              pushToast({
+                kind: 'info',
+                title: 'Auto-Failover Activated',
+                detail: note,
+              });
+              await runAssistantTurn(conv, historyBeforeAssistant, {
+                accountId: account.id,
+                modelId: lighter.modelId,
+                modelDef: lighter,
+                isFailoverRetry: true,
+                failoverNote: note,
+              });
+              return;
+            }
+          }
         }
 
         const failedOrInterrupted: ChatMessage = {
@@ -2051,8 +2143,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
       } finally {
-        setIsStreaming(false);
-        abortRef.current = null;
+        if (!handedOffToFailover) {
+          setIsStreaming(false);
+          abortRef.current = null;
+        }
       }
     },
     [
@@ -2069,6 +2163,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       resolveModelsForAccountList,
       storage,
       preferences.defaultSystemPrompt,
+      preferences.autoFailoverConfig,
       refreshConversationList,
       refreshLiveCreditsForAccount,
       pushToast,
@@ -2924,6 +3019,92 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [storage, delivery, pushToast],
   );
 
+  const clearIncomingSharedContent = useCallback(() => {
+    setIncomingSharedContent(null);
+  }, []);
+
+  const driveConnected = Boolean(driveAccessToken && Date.now() < driveTokenExpiresAt);
+
+  const signInGoogleDrive = useCallback(async () => {
+    const clientId = preferences.googleDriveSync?.clientId?.trim();
+    if (!clientId) {
+      pushToast({
+        kind: 'warning',
+        title: 'Google OAuth Client ID required',
+        detail: 'Save your Google Cloud OAuth Client ID in Settings before signing in.',
+      });
+      return;
+    }
+    try {
+      const tokenInfo = await requestGoogleDriveAccessToken(clientId, 'consent');
+      setDriveAccessToken(tokenInfo.accessToken);
+      setDriveTokenExpiresAt(tokenInfo.expiresAt);
+      pushToast({
+        kind: 'success',
+        title: 'Signed in to Google Drive',
+        detail: 'Connected privately to your hidden Drive appDataFolder (API keys stay local).',
+      });
+    } catch (err) {
+      pushToast({
+        kind: 'error',
+        title: 'Google Sign-In failed',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, [preferences.googleDriveSync?.clientId, pushToast]);
+
+  const syncWithGoogleDrive = useCallback(
+    async (overrideAccessToken?: string): Promise<GoogleDriveSyncResult | null> => {
+      const token =
+        overrideAccessToken ||
+        (driveAccessToken && Date.now() < driveTokenExpiresAt ? driveAccessToken : null);
+      if (!token) {
+        pushToast({
+          kind: 'warning',
+          title: 'Sign in with Google first',
+          detail: 'Your Google Drive session is not connected or has expired.',
+        });
+        return null;
+      }
+
+      setDriveSyncing(true);
+      try {
+        const res = await syncWorkspaceWithGoogleDrive({
+          accessToken: token,
+          storage,
+          currentPreferences: preferences,
+          syncEpubBinaries: preferences.googleDriveSync?.syncEpubBinaries ?? true,
+        });
+        await reloadAllData();
+        pushToast({
+          kind: 'success',
+          title: 'Google Drive sync complete',
+          detail: `Merged ${res.conversationsMerged} conversations, ${res.editionsMerged} EPUB editions (${res.epubBinariesUploaded}↑ / ${res.epubBinariesDownloaded}↓ binaries).`,
+        });
+        return res;
+      } catch (err) {
+        pushToast({
+          kind: 'error',
+          title: 'Google Drive sync failed',
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        return null;
+      } finally {
+        setDriveSyncing(false);
+      }
+    },
+    [driveAccessToken, driveTokenExpiresAt, storage, preferences, reloadAllData, pushToast],
+  );
+
+  const signOutGoogleDrive = useCallback(() => {
+    if (driveAccessToken) {
+      revokeGoogleDriveAccessToken(driveAccessToken);
+    }
+    setDriveAccessToken(null);
+    setDriveTokenExpiresAt(0);
+    pushToast({ kind: 'info', title: 'Disconnected from Google Drive' });
+  }, [driveAccessToken, pushToast]);
+
   const value: AppContextValue = {
     isReady,
     isAndroidNative,
@@ -3016,6 +3197,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deleteEdition,
     deliverEdition,
     getEditionBytes,
+    incomingSharedContent,
+    clearIncomingSharedContent,
+    driveConnected,
+    driveSyncing,
+    signInGoogleDrive,
+    syncWithGoogleDrive,
+    signOutGoogleDrive,
     toasts,
     pushToast,
     dismissToast,

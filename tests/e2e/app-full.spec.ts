@@ -749,6 +749,145 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
     const dlMmPath = path.join(os.tmpdir(), `e2e-mm-compare-${Date.now()}.epub`);
     await dlMm.saveAs(dlMmPath);
     assertValidEpubWithEpubCheck(dlMmPath);
+    await freshPage.getByTestId('epub-modal-close').click();
+
+    // 20. Verify v2.3.0 Offline PWA Manifest/SW, Opt-In Transparent Auto-Failover & Optional Google Drive Sync
+    const pwaManifestRes = await freshPage.request.get('./manifest.webmanifest');
+    expect(pwaManifestRes.status()).toBe(200);
+    const pwaManifest = (await pwaManifestRes.json()) as {
+      short_name: string;
+      display: string;
+      start_url: string;
+      icons: Array<{ src: string }>;
+    };
+    expect(pwaManifest.short_name).toBe('AI-to-EPUB');
+    expect(pwaManifest.display).toBe('standalone');
+    expect(pwaManifest.start_url).toBe('./');
+    const swRes = await freshPage.request.get('./sw.js');
+    expect(swRes.status()).toBe(200);
+    const icon192Res = await freshPage.request.get('./icons/icon-192.png');
+    expect(icon192Res.status()).toBe(200);
+
+    // Enable Opt-In Auto-Failover in Settings & verify automatic transparent failover Key 1 -> Key 2 on 429!
+    await freshPage.getByTestId('nav-settings').click();
+    await expect(freshPage.getByTestId('settings-pwa-section')).toBeVisible();
+    await freshPage.getByTestId('autofailover-enabled-checkbox').check();
+    await expect(freshPage.getByTestId('autofailover-enabled-checkbox')).toBeChecked();
+
+    await freshPage.getByTestId('nav-new-chat').click();
+    await freshPage.getByTestId('model-selector-trigger').click();
+    await freshPage.getByTestId('select-provider-gemini').click();
+    const firstGemKeyOpt = await freshPage
+      .getByTestId('selector-account-dropdown')
+      .locator('option')
+      .nth(0)
+      .getAttribute('value');
+    await freshPage.getByTestId('selector-account-dropdown').selectOption(firstGemKeyOpt!);
+    await freshPage.getByTestId('model-selector-done').click();
+
+    freshMocks.setForceError({
+      provider: 'gemini',
+      onlyKey: 'AIza-mock-key-1',
+      status: 429,
+      message: 'Quota exceeded on Key 1',
+    });
+    await freshPage.getByTestId('chat-composer-input').fill('Test transparent opt-in auto-failover');
+    await freshPage.getByTestId('chat-send-btn').click();
+    await expect(freshPage.getByTestId('chat-message-assistant').first()).toContainText('Gemini Response');
+    await expect(freshPage.getByTestId('failover-badge')).toContainText('Auto-failover: switched key');
+    await expect(freshPage.getByTestId('failover-badge')).toContainText('Gemini Key 2 (Backup)');
+    freshMocks.setForceError(null);
+
+    // Optional Zero-Backend Google Drive appDataFolder Sync (mocked GIS OAuth + Drive API)
+    let uploadedDrivePayload = '';
+    await freshPage.route('https://www.googleapis.com/drive/v3/**', async (route) => {
+      const url = route.request().url();
+      if (url.includes('spaces=appDataFolder')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            files: [{ id: 'mock_snap_id', name: 'ai2epub-workspace-v1.json' }],
+          }),
+        });
+      }
+      if (url.includes('mock_snap_id?alt=media')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            schemaVersion: 1,
+            exportedAt: '2026-12-20T12:00:00.000Z',
+            conversations: [
+              {
+                id: 'conv_from_drive_phone',
+                title: 'Synced From Phone Drive',
+                activeProviderId: 'gemini',
+                activeModelId: 'gemini-3-flash-preview',
+                messageCount: 1,
+                createdAt: '2026-12-20T11:50:00.000Z',
+                updatedAt: '2026-12-20T12:00:00.000Z',
+              },
+            ],
+            messagesByConversation: {
+              conv_from_drive_phone: [
+                {
+                  id: 'msg_drive_1',
+                  conversationId: 'conv_from_drive_phone',
+                  sequenceIndex: 0,
+                  role: 'user',
+                  rawMarkdown: 'Pulled seamlessly from Google Drive appDataFolder!',
+                  status: 'complete',
+                  createdAt: '2026-12-20T11:50:00.000Z',
+                  updatedAt: '2026-12-20T11:50:00.000Z',
+                },
+              ],
+            },
+            editions: [],
+            preferences: {},
+          }),
+        });
+      }
+      return route.fulfill({ status: 404, body: '{}' });
+    });
+    await freshPage.route('https://www.googleapis.com/upload/drive/v3/**', async (route) => {
+      const post = route.request().postData() || '';
+      if (route.request().url().includes('mock_snap_id')) {
+        uploadedDrivePayload = post;
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ id: 'mock_uploaded_id' }),
+      });
+    });
+
+    await freshPage.evaluate(() => {
+      (window as unknown as Record<string, unknown>).google = {
+        accounts: {
+          oauth2: {
+            initTokenClient: (cfg: { callback: (r: { access_token: string; expires_in: number }) => void }) => ({
+              requestAccessToken: () => cfg.callback({ access_token: 'ya29.e2e-mock-token', expires_in: 3600 }),
+            }),
+            revoke: () => {},
+          },
+        },
+      };
+    });
+
+    await freshPage.getByTestId('nav-settings').click();
+    await freshPage.getByTestId('gdrive-client-id-input').fill('123456-e2e.apps.googleusercontent.com');
+    await freshPage.getByTestId('gdrive-save-client-btn').click();
+    await freshPage.getByTestId('gdrive-signin-btn').click();
+    await expect(freshPage.getByTestId('gdrive-sync-now-btn')).toBeVisible();
+    await freshPage.getByTestId('gdrive-sync-now-btn').click();
+
+    // Confirm remote conversation appeared in local Archive & raw API keys were NEVER uploaded!
+    await freshPage.getByTestId('nav-conversations').click();
+    await expect(freshPage.getByTestId('archive-conversation-list')).toContainText('Synced From Phone Drive');
+    expect(uploadedDrivePayload).toContain('Synced From Phone Drive');
+    expect(uploadedDrivePayload).not.toContain('AIza-mock-key-1');
+    expect(uploadedDrivePayload).not.toContain('sk-ant-mock-work-key');
 
     await freshPage.close();
   });

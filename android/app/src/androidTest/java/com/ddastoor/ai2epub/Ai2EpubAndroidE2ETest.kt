@@ -285,6 +285,7 @@ class Ai2EpubAndroidE2ETest {
                               await C.VoiceDictation.cancel();
                               var ttsSupport = await C.TextToSpeech.isSupported();
                               await C.TextToSpeech.stop();
+                              var pendingShare = await C.SharedIntent.consumePendingShare();
 
                               // Verify AccountProfile with discoveredModelIds & discoveredRawModelNames persists cleanly in Android SQLite
                               await C.NativeDatabase.saveAccount({
@@ -357,6 +358,7 @@ class Ai2EpubAndroidE2ETest {
                                 editionsPreservedAfterDelete: editionsAfterDelete.items.length === 2,
                                 dictationPluginResponded: typeof dictationAvail.available === 'boolean' && typeof dictationAvail.engine === 'string',
                                 ttsPluginResponded: ttsSupport && ttsSupport.supported === true,
+                                sharedIntentPluginResponded: pendingShare && ('text' in pendingShare),
                                 productivityFieldsPersisted: !!(convReadback.item && convReadback.item.isPinned === true && convReadback.item.personaId === 'book_author' && msgsRes.items[1].isStarred === true),
                                 anthologyFieldsPersisted: !!(editionsList.items.some(function(e) { return e.id === 'aed_2' && e.isAnthology === true && e.sourceConversationIds && e.sourceConversationIds.length === 2; })),
                                 accountDiscoveredModelsPersisted: !!(savedLiveAcct && savedLiveAcct.discoveredModelIds && savedLiveAcct.discoveredModelIds.length === 2 && savedLiveAcct.discoveredRawModelNames && savedLiveAcct.discoveredRawModelNames.length === 3 && savedLiveAcct.unavailableModelIds && savedLiveAcct.unavailableModelIds.length === 1 && savedLiveAcct.userBudgetLimitUsd === 25 && savedLiveAcct.localUsageStats && savedLiveAcct.localUsageStats.totalRequests === 2)
@@ -399,6 +401,7 @@ class Ai2EpubAndroidE2ETest {
             assertTrue("EPUB preservation after delete failed: $resultJson", resultJson.contains("\\\"editionsPreservedAfterDelete\\\":true"))
             assertTrue("Native VoiceDictation plugin bridge check failed: $resultJson", resultJson.contains("\\\"dictationPluginResponded\\\":true"))
             assertTrue("Native TextToSpeech plugin bridge check failed: $resultJson", resultJson.contains("\\\"ttsPluginResponded\\\":true"))
+            assertTrue("Native SharedIntent plugin bridge check failed: $resultJson", resultJson.contains("\\\"sharedIntentPluginResponded\\\":true"))
             assertTrue("Android SQLite v2.0.0 productivity fields check failed: $resultJson", resultJson.contains("\\\"productivityFieldsPersisted\\\":true"))
             assertTrue("Android SQLite v2.1.0 anthology fields check failed: $resultJson", resultJson.contains("\\\"anthologyFieldsPersisted\\\":true"))
             assertTrue("Android SQLite discoveredModelIds persistence check failed: $resultJson", resultJson.contains("\\\"accountDiscoveredModelsPersisted\\\":true"))
@@ -462,5 +465,17 @@ class Ai2EpubAndroidE2ETest {
         assertEquals(EpubDeliveryPlugin.MIME_EPUB, viewIntent.type)
         assertEquals(contentUri, viewIntent.data)
         assertNotEquals(0, viewIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+        // Verify Android "Share to AI-to-EPUB" ACTION_SEND text/plain intent filter resolves to MainActivity!
+        val shareTextIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            setPackage(context.packageName)
+            putExtra(Intent.EXTRA_TEXT, "Shared article URL: https://example.com/research")
+        }
+        val resolvedShare = context.packageManager.queryIntentActivities(shareTextIntent, 0)
+        assertTrue(
+            "MainActivity must handle ACTION_SEND text/plain for Share to AI-to-EPUB",
+            resolvedShare.any { it.activityInfo.name.endsWith("MainActivity") }
+        )
     }
 }

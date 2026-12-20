@@ -257,6 +257,16 @@ const MessageBubble: React.FC<{
           )}
         </div>
 
+        {!isUser && msg.failoverNote && (
+          <div
+            data-testid="failover-badge"
+            className="mb-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/12 border border-amber-500/35 text-xs text-amber-800 dark:text-amber-300 font-medium"
+          >
+            <RefreshCw className="w-3 h-3 shrink-0" />
+            <span>{msg.failoverNote}</span>
+          </div>
+        )}
+
         {!isUser && msg.reasoningSummary && msg.reasoningSummary.trim().length > 0 && (
           <div className="mb-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] overflow-hidden">
             <button
@@ -600,6 +610,8 @@ export const ChatView: React.FC = () => {
     resolveCompareSession,
     dismissCompareSession,
     stopGeneration,
+    incomingSharedContent,
+    clearIncomingSharedContent,
     regenerateAssistantMessage,
     switchModelAndRetryMessage,
     switchAccountAndRetryMessage,
@@ -707,6 +719,14 @@ export const ChatView: React.FC = () => {
     setOutlineOpen(false);
     setSelectedQuoteText('');
   }, [activeConversation?.id]);
+
+  // Populate composer cleanly when receiving text/URL via Android "Share to AI-to-EPUB"
+  useEffect(() => {
+    if (!incomingSharedContent?.text) return;
+    const prefix = incomingSharedContent.subject ? `${incomingSharedContent.subject}\n` : '';
+    setDraft(`${prefix}${incomingSharedContent.text}`);
+    setTimeout(() => composerRef.current?.focus(), 50);
+  }, [incomingSharedContent]);
 
   // Auto-persist unsent draft cleanly per conversation
   useEffect(() => {
@@ -1738,6 +1758,47 @@ export const ChatView: React.FC = () => {
                   <span>Done</span>
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* Incoming Android Share-to-AI-to-EPUB Quick Prompt Banner */}
+          {incomingSharedContent && (
+            <div
+              data-testid="shared-intent-banner"
+              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-indigo-500/10 border border-indigo-500/35 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-indigo-700 dark:text-indigo-300">
+                  Shared into AI-to-EPUB:
+                </span>
+                {[
+                  { label: 'Explain this', prefix: 'Explain this clearly:\n\n' },
+                  { label: 'Summarize this', prefix: 'Summarize the key points of this:\n\n' },
+                  { label: 'Critique this', prefix: 'Critique the strengths and weaknesses of this:\n\n' },
+                ].map((act) => (
+                  <button
+                    key={act.label}
+                    type="button"
+                    onClick={() => {
+                      const body = `${act.prefix}${incomingSharedContent.text}`;
+                      clearIncomingSharedContent();
+                      setDraft('');
+                      void sendMessage(body);
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-indigo-600 text-white font-medium cursor-pointer"
+                  >
+                    {act.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={clearIncomingSharedContent}
+                aria-label="Dismiss shared banner"
+                className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
 

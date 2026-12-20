@@ -136,11 +136,49 @@ interface TextToSpeechNative {
   ): Promise<PluginListenerHandle>;
 }
 
+interface SharedIntentNative {
+  consumePendingShare(): Promise<{ text: string | null; subject?: string | null }>;
+  addListener(
+    eventName: 'sharedTextReceived',
+    listenerFunc: (data: { text: string; subject?: string }) => void,
+  ): Promise<PluginListenerHandle>;
+}
+
 const SecureCredentials = registerPlugin<SecureCredentialsNative>('SecureCredentials');
 const NativeDatabase = registerPlugin<NativeDatabaseNative>('NativeDatabase');
 const EpubDelivery = registerPlugin<EpubDeliveryNative>('EpubDelivery');
 const VoiceDictation = registerPlugin<VoiceDictationNative>('VoiceDictation');
 const TextToSpeech = registerPlugin<TextToSpeechNative>('TextToSpeech');
+const SharedIntent = registerPlugin<SharedIntentNative>('SharedIntent');
+
+export async function consumeAndroidSharedIntent(): Promise<{ text: string; subject?: string } | null> {
+  try {
+    const res = await SharedIntent.consumePendingShare();
+    if (res?.text && res.text.trim()) {
+      return { text: res.text.trim(), subject: res.subject || undefined };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function subscribeAndroidSharedIntent(
+  onShare: (payload: { text: string; subject?: string }) => void,
+): Promise<() => void> {
+  try {
+    const handle = await SharedIntent.addListener('sharedTextReceived', (data) => {
+      if (data?.text?.trim()) {
+        onShare({ text: data.text.trim(), subject: data.subject });
+      }
+    });
+    return () => {
+      handle.remove().catch(() => {});
+    };
+  } catch {
+    return () => {};
+  }
+}
 
 export class AndroidKeystoreVault implements CredentialVaultAdapter {
   private sessionSecrets = new Map<string, string>();
