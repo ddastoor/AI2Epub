@@ -1,0 +1,178 @@
+name: CI, Pages Deploy & Unified Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: ai2epub-pages-and-ci
+  cancel-in-progress: false
+
+jobs:
+  test-and-build-web:
+    name: Web Tests, EPUB Validation & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install W3C EPUBCheck & Calibre CLI
+        run: |
+          sudo apt-get update && sudo apt-get install -y calibre unzip
+          mkdir -p "$HOME/.local/bin" "$HOME/.local/epubcheck"
+          EPUBCHECK_URL="$(curl -fsSL https://api.github.com/repos/w3c/epubcheck/releases/latest | python3 -c 'import json,sys; print(next(a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if a["name"].endswith(".zip")))')"
+          curl -fsSL "$EPUBCHECK_URL" -o /tmp/epubcheck.zip
+          unzip -q /tmp/epubcheck.zip -d /tmp/epubcheck_extract
+          INNER="$(find /tmp/epubcheck_extract -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          rm -rf "$HOME/.local/epubcheck"
+          mv "$INNER" "$HOME/.local/epubcheck"
+          printf '#!/usr/bin/env bash\nexec java -jar "$HOME/.local/epubcheck/epubcheck.jar" "$@"\n' > "$HOME/.local/bin/epubcheck"
+          chmod +x "$HOME/.local/bin/epubcheck"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install npm dependencies & Playwright Chromium
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Verify unified version sync
+        run: npm run version:check
+
+      - name: Run unit & integration tests
+        run: npm run test
+
+      - name: Run Universal EPUB 3 validation & multi-engine compatibility suite
+        run: npm run test:epub
+
+      - name: Build static web application
+        run: npm run build:web
+
+      - name: Run headless Playwright E2E suite under /AI2Epub/ subpath
+        run: npm run test:e2e:headless
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+
+      - name: Configure GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  build-android:
+    name: Build Signed Android APK
+    needs: test-and-build-web
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install dependencies & sync Capacitor Android
+        run: |
+          npm ci
+          npm run build:web
+          npx cap sync android
+
+      - name: Decode persistent release keystore
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > "${RUNNER_TEMP}/release-keystore.jks"
+          echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release-keystore.jks" >> "$GITHUB_ENV"
+
+      - name: Build signed Release APK & run Android unit tests
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          cd android
+          ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon
+          cd ..
+          mkdir -p artifacts
+          cp android/app/build/outputs/apk/release/app-release.apk "artifacts/AI-to-EPUB-v${VERSION}.apk"
+          sha256sum "artifacts/AI-to-EPUB-v${VERSION}.apk" > "artifacts/AI-to-EPUB-v${VERSION}.apk.sha256"
+
+      - name: Upload signed APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-apk
+          path: artifacts/AI-to-EPUB-v*.apk*
+
+  deploy-pages:
+    name: Deploy Static Web App to GitHub Pages
+    needs: [test-and-build-web, build-android]
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  publish-release:
+    name: Publish Unified GitHub Release with Matching APK
+    needs: [build-android, deploy-pages]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-release-apk
+          path: artifacts
+
+      - name: Verify tag matches package.json version & publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PKG_VER="v$(node -p "require('./package.json').version")"
+          if [ "$TAG" != "$PKG_VER" ]; then
+            echo "Version mismatch: tag=$TAG vs package.json=$PKG_VER"
+            exit 1
+          fi
+          APK="artifacts/AI-to-EPUB-${TAG}.apk"
+          SHA="artifacts/AI-to-EPUB-${TAG}.apk.sha256"
+          CHECKSUM="$(cut -d' ' -f1 "$SHA")"
+          NOTES="## AI-to-EPUB ${TAG}
+
+          - **Web App (GitHub Pages):** https://ddastoor.github.io/AI2Epub/
+          - **Signed Android APK:** \`AI-to-EPUB-${TAG}.apk\`
+          - **SHA-256:** \`${CHECKSUM}\`"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$SHA" --clobber
+          else
+            gh release create "$TAG" "$APK" "$SHA" --title "AI-to-EPUB ${TAG}" --notes "$NOTES"
+          fi

@@ -1,0 +1,589 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Edit3,
+  Pencil,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Square,
+  Trash2,
+} from 'lucide-react';
+import type { ChatMessage } from '@/core/types';
+import { renderChatMarkdownToHtml } from '@/core/chat/markdown-ui';
+import {
+  formatThinkingSelectionShort,
+  PROVIDERS,
+} from '@/core/models/capability-registry';
+import { useApp } from '@/core/store/AppContext';
+import { ModelThinkingSelector } from '@/ui/chat/ModelThinkingSelector';
+
+const MessageMarkdownBody: React.FC<{ markdown: string }> = React.memo(({ markdown }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const html = useMemo(() => renderChatMarkdownToHtml(markdown), [markdown]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const handleClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const btn = target?.closest('.ai2epub-copy-code-btn') as HTMLButtonElement | null;
+      if (!btn) return;
+      const encoded = btn.getAttribute('data-copy-code');
+      if (!encoded) return;
+      const decoded = decodeURIComponent(encoded);
+      navigator.clipboard?.writeText(decoded).then(() => {
+        const orig = btn.textContent;
+        btn.textContent = 'Copied!';
+        setTimeout(() => {
+          btn.textContent = orig || 'Copy';
+        }, 1500);
+      });
+    };
+    el.addEventListener('click', handleClick);
+    return () => el.removeEventListener('click', handleClick);
+  }, [html]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="ai2epub-prose text-sm sm:text-[15px]"
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+});
+
+const MessageBubble: React.FC<{
+  msg: ChatMessage;
+  isStreaming: boolean;
+  onRegenerate: (id: string) => void;
+  onEditResend: (id: string, text: string) => void;
+  onDelete: (id: string) => void;
+}> = ({ msg, isStreaming, onRegenerate, onEditResend, onDelete }) => {
+  const [copied, setCopied] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [editDraft, setEditDraft] = useState(msg.rawMarkdown);
+  const [showReasoning, setShowReasoning] = useState(false);
+
+  const isUser = msg.role === 'user';
+
+  const handleCopy = () => {
+    navigator.clipboard?.writeText(msg.rawMarkdown).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    });
+  };
+
+  return (
+    <div
+      data-testid={`chat-message-${msg.role}`}
+      data-message-id={msg.id}
+      className={`group flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+    >
+      <div
+        className={`w-full ${
+          isUser
+            ? 'max-w-2xl rounded-2xl rounded-br-md bg-indigo-600/10 dark:bg-indigo-500/18 border border-indigo-500/20 px-4 py-3'
+            : 'max-w-3xl rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] px-4 sm:px-5 py-4 shadow-xs'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-[11px] text-[var(--text-secondary)]">
+          <div className="flex flex-wrap items-center gap-1.5" data-testid="message-metadata-chip">
+            {isUser ? (
+              <span className="font-semibold text-indigo-700 dark:text-indigo-300">You</span>
+            ) : (
+              <>
+                <span className="font-semibold text-[var(--text-primary)]">
+                  {msg.providerId ? PROVIDERS[msg.providerId]?.shortName : 'AI'}
+                </span>
+                {msg.modelDisplayNameSnapshot && (
+                  <>
+                    <span>·</span>
+                    <span className="font-medium text-[var(--text-primary)]">
+                      {msg.modelDisplayNameSnapshot}
+                    </span>
+                  </>
+                )}
+                {msg.accountLabelSnapshot && (
+                  <span className="px-1.5 py-0.5 rounded bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-[10px]">
+                    {msg.accountLabelSnapshot}
+                  </span>
+                )}
+                {msg.thinkingConfigUsed && (
+                  <span
+                    data-testid="message-thinking-meta"
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] ${
+                      msg.thinkingConfigUsed.kind === 'unsupported'
+                        ? 'bg-[var(--surface-elevated)] text-[var(--text-secondary)]'
+                        : 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
+                    }`}
+                  >
+                    <Brain className="w-2.5 h-2.5" />
+                    {formatThinkingSelectionShort(msg.thinkingConfigUsed)}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+
+          {!isUser && msg.usageMetadata && (
+            <div className="flex items-center gap-2 text-[10px] font-mono text-[var(--text-secondary)]">
+              {msg.usageMetadata.inputTokens !== undefined && (
+                <span>in {msg.usageMetadata.inputTokens.toLocaleString()}</span>
+              )}
+              {msg.usageMetadata.outputTokens !== undefined && (
+                <span>out {msg.usageMetadata.outputTokens.toLocaleString()}</span>
+              )}
+              {msg.usageMetadata.reasoningTokens !== undefined &&
+                msg.usageMetadata.reasoningTokens > 0 && (
+                  <span className="text-indigo-600 dark:text-indigo-400">
+                    reasoning {msg.usageMetadata.reasoningTokens.toLocaleString()}
+                  </span>
+                )}
+            </div>
+          )}
+        </div>
+
+        {!isUser && msg.reasoningSummary && msg.reasoningSummary.trim().length > 0 && (
+          <div className="mb-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowReasoning((v) => !v)}
+              data-testid="toggle-reasoning-summary"
+              className="w-full flex items-center justify-between px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <Brain className="w-3.5 h-3.5 text-indigo-500" />
+                <span>Provider Reasoning Summary (public summary, not private CoT)</span>
+              </span>
+              {showReasoning ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </button>
+            {showReasoning && (
+              <div className="px-3 pb-3 pt-1 border-t border-[var(--border-subtle)] text-xs text-[var(--text-secondary)]">
+                <MessageMarkdownBody markdown={msg.reasoningSummary} />
+              </div>
+            )}
+          </div>
+        )}
+
+        {editing ? (
+          <div className="space-y-2">
+            <textarea
+              value={editDraft}
+              onChange={(e) => setEditDraft(e.target.value)}
+              rows={4}
+              className="w-full p-2.5 rounded-lg bg-[var(--surface-card)] border border-[var(--border-subtle)] text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(false);
+                  setEditDraft(msg.rawMarkdown);
+                }}
+                className="px-3 py-1 rounded-lg text-xs border border-[var(--border-subtle)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(false);
+                  onEditResend(msg.id, editDraft);
+                }}
+                className="px-3 py-1 rounded-lg text-xs bg-indigo-600 text-white font-medium cursor-pointer"
+              >
+                Save &amp; Resend
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div>
+            {msg.rawMarkdown ? (
+              <MessageMarkdownBody markdown={msg.rawMarkdown} />
+            ) : msg.status === 'streaming' ? (
+              <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)] py-1">
+                <span className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse" />
+                <span>Generating response...</span>
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        {(msg.status === 'error' || msg.status === 'interrupted') && msg.errorDetails && (
+          <div
+            data-testid="message-error-banner"
+            className={`mt-3 p-2.5 rounded-lg text-xs whitespace-pre-wrap border ${
+              msg.status === 'error'
+                ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200'
+            }`}
+          >
+            {msg.errorDetails}
+          </div>
+        )}
+
+        <div className="flex items-center gap-1.5 mt-2.5 pt-1.5 border-t border-[var(--border-subtle)]/60 opacity-80 group-hover:opacity-100 transition-opacity">
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+          >
+            {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+
+          {isUser && !isStreaming && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditDraft(msg.rawMarkdown);
+                setEditing(true);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <Edit3 className="w-3 h-3" />
+              <span>Edit</span>
+            </button>
+          )}
+
+          {!isUser && !isStreaming && (
+            <button
+              type="button"
+              onClick={() => onRegenerate(msg.id)}
+              data-testid="retry-regenerate-btn"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>{msg.status === 'error' ? 'Retry' : 'Regenerate'}</span>
+            </button>
+          )}
+
+          {!isStreaming && (
+            <button
+              type="button"
+              onClick={() => onDelete(msg.id)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-[var(--text-secondary)] hover:text-rose-600 hover:bg-rose-500/10 cursor-pointer ml-auto"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>Delete</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const ChatView: React.FC = () => {
+  const {
+    activeConversation,
+    activeMessages,
+    editions,
+    isStreaming,
+    contextAssessment,
+    models,
+    sendMessage,
+    stopGeneration,
+    regenerateAssistantMessage,
+    editAndResendUserMessage,
+    deleteSingleMessage,
+    renameConversation,
+    openEpubCustomizer,
+    updateContextStrategy,
+    generateAiContextSummary,
+    selectModel,
+    setActiveNav,
+  } = useApp();
+
+  const [draft, setDraft] = useState('');
+  const [renaming, setRenaming] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [summarizing, setSummarizing] = useState(false);
+  const scrollEndRef = useRef<HTMLDivElement>(null);
+
+  const conversationEditionsCount = useMemo(() => {
+    if (!activeConversation) return 0;
+    return editions.filter((e) => e.conversationId === activeConversation.id).length;
+  }, [editions, activeConversation]);
+
+  const largerContextModels = useMemo(() => {
+    return models
+      .filter((m) => m.contextWindow > contextAssessment.estimatedInputTokens * 1.25)
+      .slice(0, 3);
+  }, [models, contextAssessment.estimatedInputTokens]);
+
+  useEffect(() => {
+    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeMessages.length, isStreaming]);
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const text = draft.trim();
+    if (!text || isStreaming) return;
+    setDraft('');
+    await sendMessage(text);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSubmit();
+    }
+  };
+
+  const startTitleRename = () => {
+    if (!activeConversation) return;
+    setTitleDraft(activeConversation.title);
+    setRenaming(true);
+  };
+
+  const saveTitleRename = async () => {
+    if (activeConversation && titleDraft.trim()) {
+      await renameConversation(activeConversation.id, titleDraft.trim());
+    }
+    setRenaming(false);
+  };
+
+  return (
+    <div className="flex flex-col h-full">
+      <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface-card)] px-4 py-2.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <ModelThinkingSelector />
+
+          <div className="flex items-center gap-2 ml-auto">
+            {activeConversation && conversationEditionsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveNav('library')}
+                data-testid="chat-view-editions-btn"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:border-indigo-400 text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+              >
+                <span>
+                  {conversationEditionsCount} Edition{conversationEditionsCount === 1 ? '' : 's'}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={!activeConversation || activeMessages.length === 0}
+              onClick={() => activeConversation && openEpubCustomizer(activeConversation.id)}
+              data-testid="export-epub-btn"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>Export EPUB</span>
+            </button>
+          </div>
+        </div>
+
+        {activeConversation && (
+          <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+            {renaming ? (
+              <div className="flex items-center gap-1.5 flex-1 max-w-md">
+                <input
+                  type="text"
+                  value={titleDraft}
+                  onChange={(e) => setTitleDraft(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && saveTitleRename()}
+                  data-testid="inline-rename-input"
+                  autoFocus
+                  className="flex-1 px-2 py-1 rounded bg-[var(--surface-elevated)] border border-indigo-500 text-xs text-[var(--text-primary)]"
+                />
+                <button
+                  type="button"
+                  onClick={saveTitleRename}
+                  data-testid="inline-rename-save"
+                  className="px-2 py-1 rounded bg-indigo-600 text-white text-[11px] cursor-pointer"
+                >
+                  Save
+                </button>
+              </div>
+            ) : (
+              <>
+                <span className="font-medium text-[var(--text-primary)] truncate" data-testid="active-conv-title">
+                  {activeConversation.title}
+                </span>
+                <button
+                  type="button"
+                  onClick={startTitleRename}
+                  aria-label="Rename conversation"
+                  data-testid="inline-rename-btn"
+                  className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <Pencil className="w-3 h-3" />
+                </button>
+                <span className="text-[11px] opacity-75">
+                  · {activeMessages.length} message{activeMessages.length === 1 ? '' : 's'} saved automatically
+                </span>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      {contextAssessment.exceedsLimit && activeConversation && (
+        <div
+          data-testid="context-limit-banner"
+          className="shrink-0 mx-4 mt-3 p-3.5 rounded-xl bg-amber-500/12 border border-amber-500/40 text-xs space-y-2"
+        >
+          <div className="flex items-start gap-2 text-amber-900 dark:text-amber-200 font-semibold">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Conversation (~{contextAssessment.estimatedInputTokens.toLocaleString()} tokens) exceeds{' '}
+              the selected model&apos;s safe input budget (
+              {contextAssessment.availableInputBudget.toLocaleString()} tokens). Your full local
+              history and EPUB exports remain 100% intact.
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                updateContextStrategy({
+                  mode: 'sliding_window',
+                  slidingWindowKeepCount: contextAssessment.recommendedKeepCount,
+                })
+              }
+              className={`px-2.5 py-1.5 rounded-lg font-medium border cursor-pointer ${
+                activeConversation.contextStrategyState?.mode === 'sliding_window'
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : 'bg-[var(--surface-card)] border-amber-500/40 text-[var(--text-primary)]'
+              }`}
+            >
+              1. Sliding Window (keep first + latest {contextAssessment.recommendedKeepCount} turns)
+            </button>
+            <button
+              type="button"
+              disabled={summarizing}
+              onClick={async () => {
+                setSummarizing(true);
+                try {
+                  await generateAiContextSummary();
+                } finally {
+                  setSummarizing(false);
+                }
+              }}
+              className={`px-2.5 py-1.5 rounded-lg font-medium border cursor-pointer ${
+                activeConversation.contextStrategyState?.mode === 'summary_checkpoint'
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : 'bg-[var(--surface-card)] border-amber-500/40 text-[var(--text-primary)]'
+              }`}
+            >
+              {summarizing ? 'Summarizing earlier turns...' : '2. Create Non-Destructive AI Summary'}
+            </button>
+            {largerContextModels.map((lm) => (
+              <button
+                key={lm.compositeId}
+                type="button"
+                onClick={() => selectModel(lm.modelId, lm.providerId)}
+                className="px-2.5 py-1.5 rounded-lg font-medium border border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 cursor-pointer"
+              >
+                3. Switch to {lm.displayName} ({(lm.contextWindow / 1000).toFixed(0)}k)
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6" data-testid="chat-messages-container">
+        <div className="max-w-3xl mx-auto space-y-5">
+          {activeMessages.length === 0 ? (
+            <div className="py-12 sm:py-20 text-center space-y-5">
+              <div className="w-14 h-14 rounded-2xl bg-indigo-600/12 text-indigo-600 dark:text-indigo-400 mx-auto flex items-center justify-center">
+                <Sparkles className="w-7 h-7" />
+              </div>
+              <div className="space-y-2 max-w-lg mx-auto">
+                <h1 className="text-2xl font-bold tracking-tight">
+                  Multi-Model AI Chat &amp; Universal EPUB Studio
+                </h1>
+                <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+                  Chat across Gemini, Claude, OpenAI, and OpenRouter with per-model thinking controls,
+                  switch models mid-discussion, preserve every message locally forever, and publish
+                  universal EPUB 3 ebooks for Kindle, Kobo, and any e-reader.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-w-xl mx-auto text-left pt-2">
+                {[
+                  'Compare the trade-offs of Raft vs. Paxos consensus with a comparison table and pseudocode.',
+                  'Derive the Black-Scholes PDE step by step with clean LaTeX equations.',
+                  'Design a local-first sync architecture for an offline personal knowledge base.',
+                  'Explain how EPUB 3 reflowable layout works across Kindle Paperwhite and Kobo e-readers.',
+                ].map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    onClick={() => setDraft(sample)}
+                    className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] hover:border-indigo-400 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                  >
+                    {sample}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            activeMessages.map((msg) => (
+              <MessageBubble
+                key={msg.id}
+                msg={msg}
+                isStreaming={isStreaming}
+                onRegenerate={regenerateAssistantMessage}
+                onEditResend={editAndResendUserMessage}
+                onDelete={deleteSingleMessage}
+              />
+            ))
+          )}
+          <div ref={scrollEndRef} />
+        </div>
+      </div>
+
+      <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-card)] px-4 py-3">
+        <form onSubmit={handleSubmit} className="max-w-3xl mx-auto">
+          <div className="flex items-end gap-2 rounded-2xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 p-2">
+            <textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder="Ask anything... (Shift+Enter for new line; switch models or thinking levels anytime)"
+              rows={2}
+              data-testid="chat-composer-input"
+              className="flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none max-h-44"
+            />
+            {isStreaming ? (
+              <button
+                type="button"
+                onClick={stopGeneration}
+                data-testid="chat-stop-btn"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shrink-0 cursor-pointer"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>Stop</span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!draft.trim()}
+                data-testid="chat-send-btn"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold shrink-0 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Send</span>
+              </button>
+            )}
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,280 @@
+export type ProviderId = 'gemini' | 'claude' | 'openai' | 'openrouter';
+
+export type CredentialStorageMode = 'persistent' | 'encrypted_vault' | 'session_only';
+
+export type AccountHealthStatus =
+  | 'untested'
+  | 'valid'
+  | 'invalid'
+  | 'rate_limited'
+  | 'network_error';
+
+export interface ProviderMetadata {
+  id: ProviderId;
+  name: string;
+  shortName: string;
+  defaultBaseUrl: string;
+  apiKeyPlaceholder: string;
+  docsUrl: string;
+  supportsLiveModelDiscovery: boolean;
+  browserCorsNote: string;
+}
+
+export interface AccountProfile {
+  id: string;
+  providerId: ProviderId;
+  label: string;
+  customBaseUrl?: string;
+  storageMode: CredentialStorageMode;
+  credentialRef: string;
+  /** Masked preview such as "sk-...8f2a" — never the raw API key */
+  keyPreview: string;
+  isDefaultForProvider: boolean;
+  lastValidatedAt?: string;
+  lastHealthStatus: AccountHealthStatus;
+  lastHealthMessage?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DiscreteLevelOption {
+  value: string;
+  label: string;
+  description?: string;
+}
+
+export interface TokenBudgetPreset {
+  value: number;
+  label: string;
+  description?: string;
+}
+
+export type ThinkingCapability =
+  | {
+      kind: 'unsupported';
+      reason: string;
+    }
+  | {
+      kind: 'discrete_levels';
+      label: string;
+      parameterType:
+        | 'gemini_thinking_level'
+        | 'openai_reasoning_effort'
+        | 'openrouter_reasoning_effort';
+      options: DiscreteLevelOption[];
+      defaultValue: string;
+      allowOff?: boolean;
+    }
+  | {
+      kind: 'token_budget';
+      label: string;
+      parameterType:
+        | 'gemini_thinking_budget'
+        | 'claude_budget_tokens'
+        | 'openrouter_max_tokens';
+      allowOff: boolean;
+      allowAuto: boolean;
+      minTokens: number;
+      maxTokens: number;
+      presets: TokenBudgetPreset[];
+      defaultMode: 'off' | 'auto' | 'budget';
+      defaultBudgetTokens: number;
+    }
+  | {
+      kind: 'adaptive_effort';
+      label: string;
+      parameterType: 'claude_adaptive_effort';
+      allowOff: boolean;
+      effortOptions: DiscreteLevelOption[];
+      defaultEnabled: boolean;
+      defaultEffort: string;
+    };
+
+export type ThinkingSelection =
+  | {
+      kind: 'unsupported';
+    }
+  | {
+      kind: 'discrete_levels';
+      level: string;
+      label: string;
+    }
+  | {
+      kind: 'token_budget';
+      mode: 'off' | 'auto' | 'budget';
+      budgetTokens?: number;
+      label: string;
+    }
+  | {
+      kind: 'adaptive_effort';
+      enabled: boolean;
+      effort?: string;
+      label: string;
+    };
+
+export interface ModelDefinition {
+  /** Composite key: `${providerId}::${modelId}` */
+  compositeId: string;
+  providerId: ProviderId;
+  modelId: string;
+  displayName: string;
+  contextWindow: number;
+  maxOutputTokens: number;
+  supportsStreaming: boolean;
+  supportsTools: boolean;
+  supportsVision: boolean;
+  source: 'builtin' | 'discovered' | 'manual';
+  thinkingCapability: ThinkingCapability;
+  userCapabilityOverride?: ThinkingCapability;
+  description?: string;
+  updatedAt: string;
+}
+
+export interface ContextStrategyState {
+  mode: 'full' | 'sliding_window' | 'summary_checkpoint';
+  slidingWindowKeepCount?: number;
+  summaryText?: string;
+  summarizedUpToSequence?: number;
+  updatedAt?: string;
+}
+
+export interface MessageUsageMetadata {
+  inputTokens?: number;
+  outputTokens?: number;
+  reasoningTokens?: number;
+  totalTokens?: number;
+}
+
+export type MessageStatus = 'streaming' | 'complete' | 'interrupted' | 'error';
+
+export interface ChatMessage {
+  id: string;
+  conversationId: string;
+  sequenceIndex: number;
+  role: 'user' | 'assistant' | 'system';
+  /** Complete original unmodified Markdown/text content */
+  rawMarkdown: string;
+  /** Optional provider-returned public reasoning summary (never claimed to be full private CoT) */
+  reasoningSummary?: string;
+  providerId?: ProviderId;
+  accountProfileId?: string;
+  accountLabelSnapshot?: string;
+  modelId?: string;
+  modelDisplayNameSnapshot?: string;
+  /** Immutable snapshot of thinking configuration used for this turn */
+  thinkingConfigUsed?: ThinkingSelection;
+  /** Exact provider-specific reasoning payload fragment sent for audit/debugging */
+  apiParameterSnapshot?: Record<string, unknown>;
+  usageMetadata?: MessageUsageMetadata;
+  status: MessageStatus;
+  errorDetails?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  folderTag?: string;
+  systemPrompt?: string;
+  activeProviderId: ProviderId;
+  activeAccountId?: string;
+  activeModelId: string;
+  activeThinkingSelection?: ThinkingSelection;
+  contextStrategyState?: ContextStrategyState;
+  messageCount: number;
+  lastMessagePreview?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConversationQueryOptions {
+  search?: string;
+  folderTag?: string;
+  offset?: number;
+  limit?: number;
+}
+
+export type EpubChapterMode = 'continuous' | 'qa_chapters' | 'auto_logical';
+
+export type EpubCoverTemplate =
+  | 'editorial_classic'
+  | 'midnight_slate'
+  | 'warm_linen'
+  | 'botanical_ink'
+  | 'custom_image';
+
+export interface ChapterBreakSpec {
+  /** Zero-based index into logical user/assistant message turns */
+  startMessageIndex: number;
+  title: string;
+}
+
+export interface EpubExportSettings {
+  editionName: string;
+  editionDescription?: string;
+  bookTitle: string;
+  subtitle?: string;
+  author: string;
+  language: string;
+  chapterMode: EpubChapterMode;
+  customChapterBreaks?: ChapterBreakSpec[];
+  includeUserQuestions: boolean;
+  includeTimestamps: boolean;
+  includeProviderMetadata: boolean;
+  includeReasoningSummaries: boolean;
+  includeToc: boolean;
+  fontSizeScale: number;
+  fontFamily: 'reader_default' | 'serif' | 'sans-serif';
+  lineHeight: number;
+  coverTemplate: EpubCoverTemplate;
+  customCoverDataUrl?: string;
+  showChapterNumbers: boolean;
+}
+
+export interface EpubValidationSummary {
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+  messageCountVerified: number;
+  checkedAt: string;
+}
+
+export interface EpubEdition {
+  id: string;
+  conversationId: string;
+  conversationTitleSnapshot: string;
+  editionName: string;
+  editionDescription?: string;
+  bookTitle: string;
+  subtitle?: string;
+  author: string;
+  messageCountSnapshot: number;
+  chapterCount: number;
+  fileSha256: string;
+  fileSizeBytes: number;
+  coverDataUrl: string;
+  settings: EpubExportSettings;
+  binaryStorageKey: string;
+  validationSummary: EpubValidationSummary;
+  createdAt: string;
+}
+
+export interface AppPreferences {
+  theme: 'system' | 'light' | 'dark';
+  defaultProviderId: ProviderId;
+  defaultAccountByProvider: Partial<Record<ProviderId, string>>;
+  defaultModelByProvider: Partial<Record<ProviderId, string>>;
+  perModelThinkingPrefs: Record<string, ThinkingSelection>;
+  defaultAuthorName: string;
+  defaultSystemPrompt: string;
+  vaultPassphraseEnabled: boolean;
+}
+
+export type NavSection =
+  | 'chat'
+  | 'conversations'
+  | 'models'
+  | 'accounts'
+  | 'library'
+  | 'settings';

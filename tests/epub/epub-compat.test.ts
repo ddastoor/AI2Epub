@@ -1,0 +1,476 @@
+import { describe, expect, it, beforeAll } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { chromium } from '@playwright/test';
+import {
+  createDefaultEpubSettings,
+  generateValidatedEpub,
+} from '@/core/epub/epub-generator';
+import { validateEpubBinary } from '@/core/epub/epub-validator';
+import { readZipArchive } from '@/core/epub/zip-writer';
+import type { ChatMessage, Conversation } from '@/core/types';
+
+const EPUBCHECK_BIN =
+  process.env.EPUBCHECK_BIN ||
+  path.join(os.homedir(), '.local', 'bin', 'epubcheck');
+
+function hasCommand(cmd: string): boolean {
+  try {
+    execFileSync('which', [cmd], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return fs.existsSync(cmd);
+  }
+}
+
+function runEpubCheck(epubPath: string): { ok: boolean; output: string } {
+  const bin = fs.existsSync(EPUBCHECK_BIN) ? EPUBCHECK_BIN : 'epubcheck';
+  try {
+    const out = execFileSync(bin, [epubPath], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 30000,
+    });
+    return { ok: true, output: out };
+  } catch (err: unknown) {
+    const e = err as { stdout?: string; stderr?: string; message?: string };
+    return {
+      ok: false,
+      output: `${e.stdout ?? ''}\n${e.stderr ?? ''}\n${e.message ?? ''}`,
+    };
+  }
+}
+
+function makeRichTortureConversation(): {
+  conversation: Conversation;
+  messages: ChatMessage[];
+} {
+  const convId = 'conv_torture_001';
+  const baseTs = Date.parse('2026-10-01T10:00:00.000Z');
+  const conversation: Conversation = {
+    id: convId,
+    title: 'Distributed Systems, Quantum Math & Universal Ebooks',
+    activeProviderId: 'gemini',
+    activeModelId: 'gemini-3-pro-preview',
+    messageCount: 8,
+    createdAt: new Date(baseTs).toISOString(),
+    updatedAt: new Date(baseTs + 3600_000).toISOString(),
+  };
+
+  const messages: ChatMessage[] = [
+    {
+      id: 'm1',
+      conversationId: convId,
+      sequenceIndex: 0,
+      role: 'user',
+      rawMarkdown: 'Compare **Raft** vs **Paxos** consensus algorithms with a comparison table and TypeScript pseudocode.',
+      status: 'complete',
+      createdAt: new Date(baseTs).toISOString(),
+      updatedAt: new Date(baseTs).toISOString(),
+    },
+    {
+      id: 'm2',
+      conversationId: convId,
+      sequenceIndex: 1,
+      role: 'assistant',
+      providerId: 'gemini',
+      modelId: 'gemini-3-pro-preview',
+      modelDisplayNameSnapshot: 'Gemini 3 Pro',
+      accountLabelSnapshot: 'Gemini Key 1',
+      thinkingConfigUsed: { kind: 'discrete_levels', level: 'high', label: 'High' },
+      reasoningSummary: 'Structured comparison across leader election, log replication, and understandability.',
+      rawMarkdown: [
+        '## Consensus Comparison',
+        '',
+        'Raft decomposes consensus into **leader election**, **log replication**, and **safety**.',
+        '',
+        '| Dimension | Raft | Multi-Paxos |',
+        '| --- | --- | --- |',
+        '| Leader Model | Strong leader | Flexible proposer |',
+        '| Log Holes | Never permitted | Permitted & filled |',
+        '| Complexity | Pedagogically simpler | Requires careful engineering |',
+        '',
+        '### Leader Heartbeat Pseudocode',
+        '',
+        '```typescript',
+        'export async function appendEntries(term: number, leaderId: string, entries: string[]): Promise<boolean> {',
+        '  if (term < currentTerm) return false;',
+        '  return entries.every((entry) => entry.length > 0 && leaderId.startsWith("node-"));',
+        '}',
+        '```',
+        '',
+        'Reference: [Raft Paper](https://raft.github.io/raft.pdf).',
+      ].join('\n'),
+      status: 'complete',
+      createdAt: new Date(baseTs + 10_000).toISOString(),
+      updatedAt: new Date(baseTs + 10_000).toISOString(),
+    },
+    {
+      id: 'm3',
+      conversationId: convId,
+      sequenceIndex: 2,
+      role: 'user',
+      rawMarkdown: 'Now let\'s switch topics: derive the Gaussian integral and Schrödinger time-dependent equation with LaTeX math.',
+      status: 'complete',
+      createdAt: new Date(baseTs + 60_000).toISOString(),
+      updatedAt: new Date(baseTs + 60_000).toISOString(),
+    },
+    {
+      id: 'm4',
+      conversationId: convId,
+      sequenceIndex: 3,
+      role: 'assistant',
+      providerId: 'claude',
+      modelId: 'claude-opus-4-6',
+      modelDisplayNameSnapshot: 'Claude Opus 4.6',
+      accountLabelSnapshot: 'Claude Personal',
+      thinkingConfigUsed: { kind: 'adaptive_effort', enabled: true, effort: 'max', label: 'Adaptive · Max' },
+      rawMarkdown: [
+        '### Exact Analytical Identities',
+        '',
+        'For energy $E = mc^2$ and Planck constant $\\hbar$, the Gaussian integral evaluates to:',
+        '',
+        '$$\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}$$',
+        '',
+        'And the time-dependent Schrödinger equation is:',
+        '',
+        '$$i\\hbar \\frac{\\partial}{\\partial t} \\Psi(r, t) = \\hat{H} \\Psi(r, t)$$',
+        '',
+        'Note that prices like $25 and $100 remain ordinary prose without triggering math mode.',
+      ].join('\n'),
+      status: 'complete',
+      createdAt: new Date(baseTs + 90_000).toISOString(),
+      updatedAt: new Date(baseTs + 90_000).toISOString(),
+    },
+    {
+      id: 'm5',
+      conversationId: convId,
+      sequenceIndex: 4,
+      role: 'user',
+      rawMarkdown: 'Switching topics: show an architecture Mermaid diagram and a wide 7-column benchmark matrix across e-readers.',
+      status: 'complete',
+      createdAt: new Date(baseTs + 180_000).toISOString(),
+      updatedAt: new Date(baseTs + 180_000).toISOString(),
+    },
+    {
+      id: 'm6',
+      conversationId: convId,
+      sequenceIndex: 5,
+      role: 'assistant',
+      providerId: 'openai',
+      modelId: 'gpt-5',
+      modelDisplayNameSnapshot: 'GPT-5',
+      accountLabelSnapshot: 'OpenAI Main',
+      thinkingConfigUsed: { kind: 'discrete_levels', level: 'high', label: 'High' },
+      rawMarkdown: [
+        '### Publishing Pipeline Diagram',
+        '',
+        '```mermaid',
+        'flowchart LR',
+        '  Chat[Persisted Chat] --> EPUB[EPUB 3.3 Compiler]',
+        '  EPUB --> Kindle[Kindle Paperwhite]',
+        '  EPUB --> Kobo[Kobo Clara & Libra]',
+        '```',
+        '',
+        '### Wide Cross-Reader Matrix (Auto-Converted to Vertical Visual Block)',
+        '',
+        '| Device | Engine | EPUB 3 | Reflow | Night Mode | SVG Math | Cover PNG |',
+        '| --- | --- | --- | --- | --- | --- | --- |',
+        '| Kindle Paperwhite | KFX via Send-to-Kindle | Yes | Yes | Yes | Yes | Yes |',
+        '| Kobo Clara BW | NetFront / WebKit | Yes | Yes | Yes | Yes | Yes |',
+        '| Kobo Libra Colour | WebKit / Kepub | Yes | Yes | Yes | Yes | Yes |',
+        '| Thorium Reader | Readium | Yes | Yes | Yes | Yes | Yes |',
+      ].join('\n'),
+      status: 'complete',
+      createdAt: new Date(baseTs + 220_000).toISOString(),
+      updatedAt: new Date(baseTs + 220_000).toISOString(),
+    },
+    {
+      id: 'm7',
+      conversationId: convId,
+      sequenceIndex: 6,
+      role: 'user',
+      rawMarkdown: 'Give me an edge-case check with XML special characters: 5 < 10 & 20 > 15, quotes "alpha" & \'beta\'.',
+      status: 'complete',
+      createdAt: new Date(baseTs + 280_000).toISOString(),
+      updatedAt: new Date(baseTs + 280_000).toISOString(),
+    },
+    {
+      id: 'm8',
+      conversationId: convId,
+      sequenceIndex: 7,
+      role: 'assistant',
+      providerId: 'openrouter',
+      modelId: 'openai/o3',
+      modelDisplayNameSnapshot: 'OpenAI o3 (via OpenRouter)',
+      thinkingConfigUsed: { kind: 'discrete_levels', level: 'medium', label: 'Medium' },
+      rawMarkdown:
+        'Confirmed XML escaping for `a < b && c > d` and raw HTML literals like <script>alert("escaped")</script> safely neutralized.',
+      status: 'complete',
+      createdAt: new Date(baseTs + 310_000).toISOString(),
+      updatedAt: new Date(baseTs + 310_000).toISOString(),
+    },
+  ];
+
+  return { conversation, messages };
+}
+
+describe('Universal EPUB 3 Standards Compliance & Cross-Reader Compatibility Suite', () => {
+  let outDir: string;
+
+  beforeAll(() => {
+    outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai2epub-qa-'));
+  });
+
+  it('passes in-app validation, W3C EPUBCheck, and Calibre inspection across all 3 chapter modes', async () => {
+    const { conversation, messages } = makeRichTortureConversation();
+
+    for (const mode of ['continuous', 'qa_chapters', 'auto_logical'] as const) {
+      const settings = {
+        ...createDefaultEpubSettings(conversation, 'Dastoor Archive', 0),
+        chapterMode: mode,
+        editionName: `Mode-${mode}`,
+        subtitle: 'Multi-Model Technical Reference',
+        includeReasoningSummaries: mode === 'auto_logical',
+      };
+
+      const artifact = await generateValidatedEpub(conversation, messages, settings);
+      expect(artifact.validation.valid).toBe(true);
+      expect(artifact.validation.errors).toEqual([]);
+      expect(artifact.validation.messageCountVerified).toBe(messages.length);
+
+      // Verify ZIP OCF structure directly
+      const entries = readZipArchive(artifact.epubBytes);
+      expect(entries[0].path).toBe('mimetype');
+      expect(entries[0].compressionMethod).toBe(0);
+      expect(entries[0].extraFieldLength).toBe(0);
+      expect(entries[0].localHeaderOffset).toBe(0);
+
+      // Verify complex visual elements (math + mermaid diagram + 7-col wide table) generated standalone SVG assets
+      const assetPaths = entries.map((e) => e.path);
+      expect(assetPaths.some((p) => p.startsWith('OEBPS/images/math-'))).toBe(true);
+      expect(assetPaths.some((p) => p.startsWith('OEBPS/images/diagram-'))).toBe(true);
+      expect(assetPaths.some((p) => p.startsWith('OEBPS/images/table-'))).toBe(true);
+      expect(assetPaths).toContain('OEBPS/images/cover.png');
+
+      // Write EPUB and run official W3C EPUBCheck 5.x
+      const epubFile = path.join(outDir, `torture-${mode}.epub`);
+      fs.writeFileSync(epubFile, artifact.epubBytes);
+
+      const checkRes = runEpubCheck(epubFile);
+      expect(checkRes.ok, `EPUBCheck failed for mode=${mode}:\n${checkRes.output}`).toBe(true);
+      expect(checkRes.output).not.toMatch(/\bERROR\(/);
+      expect(checkRes.output).not.toMatch(/\bFATAL\(/);
+
+      // Run Calibre CLI metadata inspection & cross-format conversion check (Kobo/Kindle pipeline)
+      if (hasCommand('ebook-meta') && hasCommand('ebook-convert')) {
+        const metaOut = execFileSync('ebook-meta', [epubFile], { encoding: 'utf8' });
+        expect(metaOut).toContain('Distributed Systems, Quantum Math & Universal Ebooks');
+        expect(metaOut).toContain('Dastoor Archive');
+
+        const convertedOut = path.join(outDir, `calibre-converted-${mode}.epub`);
+        execFileSync('ebook-convert', [epubFile, convertedOut], {
+          stdio: 'pipe',
+          timeout: 60000,
+        });
+        expect(fs.existsSync(convertedOut)).toBe(true);
+        expect(fs.statSync(convertedOut).size).toBeGreaterThan(2000);
+      }
+    }
+  });
+
+  it('supports long conversations, multiple independent editions, re-exporting, and byte-for-byte snapshot immutability', async () => {
+    const convId = 'conv_multi_edition';
+    const baseTs = Date.parse('2026-08-15T12:00:00.000Z');
+    const makeMessages = (count: number): ChatMessage[] =>
+      Array.from({ length: count }, (_, idx) => ({
+        id: `long_m_${idx}`,
+        conversationId: convId,
+        sequenceIndex: idx,
+        role: idx % 2 === 0 ? 'user' : 'assistant',
+        providerId: idx % 4 === 1 ? 'gemini' : 'claude',
+        modelId: idx % 4 === 1 ? 'gemini-3-pro-preview' : 'claude-sonnet-4-6',
+        modelDisplayNameSnapshot: idx % 4 === 1 ? 'Gemini 3 Pro' : 'Claude Sonnet 4.6',
+        rawMarkdown:
+          idx % 2 === 0
+            ? `Question #${idx + 1}: Explain concept number ${idx + 1} in distributed storage.`
+            : `Answer #${idx + 1}: Detailed explanation covering replication factor ${(idx % 5) + 1} and quorum guarantees.`,
+        status: 'complete',
+        createdAt: new Date(baseTs + idx * 30_000).toISOString(),
+        updatedAt: new Date(baseTs + idx * 30_000).toISOString(),
+      }));
+
+    const conv50: Conversation = {
+      id: convId,
+      title: 'Long Architecture Monograph',
+      activeProviderId: 'claude',
+      activeModelId: 'claude-sonnet-4-6',
+      messageCount: 50,
+      createdAt: new Date(baseTs).toISOString(),
+      updatedAt: new Date(baseTs + 50 * 30_000).toISOString(),
+    };
+
+    // Edition 1: 50 messages ("Original Discussion")
+    const msgs50 = makeMessages(50);
+    const ed1 = await generateValidatedEpub(conv50, msgs50, {
+      ...createDefaultEpubSettings(conv50, 'Personal Archive', 0),
+      editionName: 'Original Discussion',
+      chapterMode: 'qa_chapters',
+    });
+    const ed1FrozenCopy = new Uint8Array(ed1.epubBytes);
+    const ed1HashBefore = ed1.edition.fileSha256;
+    expect(ed1.edition.messageCountSnapshot).toBe(50);
+
+    // Add 20 more messages -> 70 messages total -> re-export Edition 2 ("Updated Discussion")
+    const msgs70 = makeMessages(70);
+    const conv70: Conversation = { ...conv50, messageCount: 70 };
+    const ed2 = await generateValidatedEpub(conv70, msgs70, {
+      ...createDefaultEpubSettings(conv70, 'Personal Archive', 1),
+      editionName: 'Updated Discussion',
+      chapterMode: 'auto_logical',
+      fontSizeScale: 1.15,
+      coverTemplate: 'midnight_slate',
+    });
+    expect(ed2.edition.messageCountSnapshot).toBe(70);
+    expect(ed2.edition.fileSha256).not.toBe(ed1HashBefore);
+
+    // Verify Edition 1 bytes are 100% byte-for-byte unchanged
+    expect(Buffer.compare(Buffer.from(ed1.epubBytes), Buffer.from(ed1FrozenCopy))).toBe(0);
+
+    // Both Edition 1 and Edition 2 must pass W3C EPUBCheck independently
+    const ed1Path = path.join(outDir, 'edition-1-50msgs.epub');
+    const ed2Path = path.join(outDir, 'edition-2-70msgs.epub');
+    fs.writeFileSync(ed1Path, ed1.epubBytes);
+    fs.writeFileSync(ed2Path, ed2.epubBytes);
+
+    expect(runEpubCheck(ed1Path).ok).toBe(true);
+    expect(runEpubCheck(ed2Path).ok).toBe(true);
+    expect(validateEpubBinary(ed1.epubBytes, { expectedMessageIds: msgs50.map((m) => m.id) }).valid).toBe(true);
+    expect(validateEpubBinary(ed2.epubBytes, { expectedMessageIds: msgs70.map((m) => m.id) }).valid).toBe(true);
+  });
+
+  it('renders cleanly across independent headless engines (Reflowable XHTML E-Ink Portrait/Landscape + Dark Mode + epub.js)', async () => {
+    const { conversation, messages } = makeRichTortureConversation();
+    const artifact = await generateValidatedEpub(conversation, messages, {
+      ...createDefaultEpubSettings(conversation, 'Reader QA', 0),
+      chapterMode: 'qa_chapters',
+    });
+
+    const entries = readZipArchive(artifact.epubBytes);
+    const byPath = new Map(entries.map((e) => [e.path, e]));
+    const dec = new TextDecoder('utf-8');
+
+    const browser = await chromium.launch({ headless: true });
+    try {
+      // Engine 1: Direct E-Ink Viewport Reflow & Dark Mode Audit (Kindle Paperwhite / Kobo Clara 600x800 & Landscape 800x600)
+      const page = await browser.newPage({ viewport: { width: 600, height: 800 } });
+      await page.route('https://epub-local.test/**', (route) => {
+        const rel = route.request().url().replace('https://epub-local.test/', '');
+        const entry = byPath.get(rel);
+        if (!entry) {
+          return route.fulfill({ status: 404, body: 'Not Found' });
+        }
+        const ct = rel.endsWith('.xhtml')
+          ? 'application/xhtml+xml; charset=utf-8'
+          : rel.endsWith('.css')
+            ? 'text/css; charset=utf-8'
+            : rel.endsWith('.svg')
+              ? 'image/svg+xml'
+              : rel.endsWith('.png')
+                ? 'image/png'
+                : 'application/octet-stream';
+        return route.fulfill({ status: 200, contentType: ct, body: Buffer.from(entry.data) });
+      });
+
+      // Verify cover page loads PNG cover cleanly
+      await page.goto('https://epub-local.test/OEBPS/cover.xhtml', { waitUntil: 'networkidle' });
+      const coverDims = await page.evaluate(() => {
+        const img = document.querySelector('img') as HTMLImageElement | null;
+        return img ? { complete: img.complete, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight } : null;
+      });
+      expect(coverDims?.complete).toBe(true);
+      expect(coverDims?.naturalWidth).toBeGreaterThan(100);
+
+      // Verify every chapter XHTML renders with zero broken images & zero horizontal overflow in both portrait & landscape
+      const chapterPaths = entries
+        .filter((e) => e.path.startsWith('OEBPS/chapters/') && e.path.endsWith('.xhtml'))
+        .map((e) => e.path);
+      expect(chapterPaths.length).toBeGreaterThanOrEqual(4);
+
+      for (const chPath of chapterPaths) {
+        for (const vp of [
+          { width: 600, height: 800 },
+          { width: 800, height: 600 },
+        ]) {
+          await page.setViewportSize(vp);
+          await page.goto(`https://epub-local.test/${chPath}`, { waitUntil: 'networkidle' });
+
+          // Simulate reader Dark Mode + User Font Scaling (140%) to verify styles respect reader controls
+          const audit = await page.evaluate(() => {
+            document.documentElement.style.backgroundColor = '#111111';
+            document.documentElement.style.color = '#f5f5f5';
+            document.documentElement.style.fontSize = '140%';
+            const imgs = Array.from(document.querySelectorAll('img')).map((img) => ({
+              src: img.getAttribute('src'),
+              ok: img.complete && img.naturalWidth > 0,
+            }));
+            const overflowPx = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+            return { imgs, overflowPx, textLen: (document.body.textContent || '').trim().length };
+          });
+
+          expect(audit.textLen).toBeGreaterThan(20);
+          expect(audit.overflowPx).toBeLessThanOrEqual(4);
+          for (const img of audit.imgs) {
+            expect(img.ok, `Broken image ${img.src} in ${chPath}`).toBe(true);
+          }
+        }
+      }
+
+      // Engine 2: epub.js (Readium-style JS EPUB 3 pagination & TOC engine)
+      const jszipBundlePath = path.resolve(process.cwd(), 'node_modules/jszip/dist/jszip.min.js');
+      const epubJsBundlePath = path.resolve(process.cwd(), 'node_modules/epubjs/dist/epub.min.js');
+      if (fs.existsSync(epubJsBundlePath) && fs.existsSync(jszipBundlePath)) {
+        const epubPage = await browser.newPage({ viewport: { width: 700, height: 900 } });
+        await epubPage.setContent('<!doctype html><html><body><div id="viewer" style="width:650px;height:820px;"></div></body></html>');
+        await epubPage.addScriptTag({ path: jszipBundlePath });
+        await epubPage.addScriptTag({ path: epubJsBundlePath });
+        const base64Epub = Buffer.from(artifact.epubBytes).toString('base64');
+
+        const epubJsReport = await epubPage.evaluate(async (b64: string) => {
+          const binary = atob(b64);
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const ePubFn = (window as any).ePub;
+          const book = ePubFn(bytes.buffer);
+          await book.ready;
+          const nav = await book.loaded.navigation;
+          const meta = await book.loaded.metadata;
+          const spineItems = book.spine?.spineItems?.length ?? 0;
+          return {
+            title: meta?.title || '',
+            creator: meta?.creator || '',
+            tocCount: nav?.toc?.length ?? 0,
+            spineItems,
+          };
+        }, base64Epub);
+
+        expect(epubJsReport.title).toContain('Distributed Systems');
+        expect(epubJsReport.creator).toBe('Reader QA');
+        expect(epubJsReport.tocCount).toBeGreaterThanOrEqual(5);
+        expect(epubJsReport.spineItems).toBeGreaterThanOrEqual(6);
+        await epubPage.close();
+      }
+
+      // Verify nav.xhtml TOC contains readable chapter links
+      const navText = dec.decode(byPath.get('OEBPS/nav.xhtml')!.data);
+      expect(navText).toContain('epub:type="toc"');
+      expect(navText).toContain('chapters/chapter-001.xhtml');
+      await page.close();
+    } finally {
+      await browser.close();
+    }
+  });
+});

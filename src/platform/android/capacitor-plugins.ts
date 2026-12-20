@@ -1,0 +1,340 @@
+import { registerPlugin } from '@capacitor/core';
+import type {
+  AccountProfile,
+  AppPreferences,
+  ChatMessage,
+  Conversation,
+  ConversationQueryOptions,
+  CredentialStorageMode,
+  EpubEdition,
+  ModelDefinition,
+} from '@/core/types';
+import { base64ToBytes, bytesToBase64 } from '@/core/utils/crypto';
+import type {
+  CredentialVaultAdapter,
+  CredentialVaultStatus,
+  DeliveryResult,
+  EpubDeliveryAdapter,
+  PlatformStorageAdapter,
+  StorageStats,
+} from '@/platform/storage-types';
+import { buildEpubFilename } from '@/platform/web/web-delivery';
+
+// Native Kotlin Capacitor plugin interfaces
+
+interface SecureCredentialsNative {
+  getStatus(): Promise<{
+    isHardwareBacked: boolean;
+    securitySummary: string;
+    detailedDisclosure: string;
+  }>;
+  setSecret(options: { credentialRef: string; rawApiKey: string }): Promise<void>;
+  getSecret(options: { credentialRef: string }): Promise<{ value: string | null }>;
+  hasSecret(options: { credentialRef: string }): Promise<{ exists: boolean }>;
+  deleteSecret(options: { credentialRef: string }): Promise<void>;
+}
+
+interface NativeDatabaseNative {
+  init(): Promise<void>;
+  listConversations(options: ConversationQueryOptions): Promise<{ items: Conversation[]; total: number }>;
+  getConversation(options: { id: string }): Promise<{ item: Conversation | null }>;
+  saveConversation(options: { conversation: Conversation }): Promise<void>;
+  deleteConversation(options: { id: string }): Promise<void>;
+  getMessages(options: { conversationId: string }): Promise<{ items: ChatMessage[] }>;
+  saveMessage(options: { message: ChatMessage }): Promise<void>;
+  deleteMessage(options: { conversationId: string; messageId: string }): Promise<void>;
+  deleteMessagesAfter(options: { conversationId: string; afterSequenceIndex: number }): Promise<void>;
+  listAccounts(): Promise<{ items: AccountProfile[] }>;
+  saveAccount(options: { account: AccountProfile }): Promise<void>;
+  deleteAccount(options: { accountId: string }): Promise<void>;
+  listModels(): Promise<{ items: ModelDefinition[] }>;
+  saveModels(options: { models: ModelDefinition[] }): Promise<void>;
+  saveModel(options: { model: ModelDefinition }): Promise<void>;
+  deleteModel(options: { compositeId: string }): Promise<void>;
+  listEditions(options: { conversationId?: string }): Promise<{ items: EpubEdition[] }>;
+  getEdition(options: { editionId: string }): Promise<{ item: EpubEdition | null }>;
+  saveEdition(options: { edition: EpubEdition; epubBase64: string }): Promise<void>;
+  updateEditionMetadata(options: { edition: EpubEdition }): Promise<void>;
+  getEditionBinary(options: { binaryStorageKey: string }): Promise<{ epubBase64: string | null }>;
+  deleteEdition(options: { editionId: string }): Promise<void>;
+  getPreferences(): Promise<{ value: AppPreferences | null }>;
+  savePreferences(options: { prefs: AppPreferences }): Promise<void>;
+  getStorageStats(): Promise<StorageStats>;
+}
+
+interface EpubDeliveryNative {
+  getInstalledReadersInfo(): Promise<{
+    kindleInstalled: boolean;
+    koboInstalled: boolean;
+    epubHandlerCount: number;
+  }>;
+  sendToKindle(options: {
+    binaryStorageKey: string;
+    filename: string;
+    title: string;
+    epubBase64?: string;
+  }): Promise<DeliveryResult>;
+  openWithEreader(options: {
+    binaryStorageKey: string;
+    filename: string;
+    title: string;
+    epubBase64?: string;
+  }): Promise<DeliveryResult>;
+  shareEpub(options: {
+    binaryStorageKey: string;
+    filename: string;
+    title: string;
+    epubBase64?: string;
+  }): Promise<DeliveryResult>;
+  saveToDevice(options: {
+    binaryStorageKey: string;
+    filename: string;
+    epubBase64?: string;
+  }): Promise<DeliveryResult>;
+}
+
+const SecureCredentials = registerPlugin<SecureCredentialsNative>('SecureCredentials');
+const NativeDatabase = registerPlugin<NativeDatabaseNative>('NativeDatabase');
+const EpubDelivery = registerPlugin<EpubDeliveryNative>('EpubDelivery');
+
+export class AndroidKeystoreVault implements CredentialVaultAdapter {
+  private sessionSecrets = new Map<string, string>();
+
+  async init(): Promise<void> {
+    // Keystore initializes lazily on native plugin side
+  }
+
+  async getStatus(): Promise<CredentialVaultStatus> {
+    const nativeStatus = await SecureCredentials.getStatus();
+    return {
+      isHardwareBacked: nativeStatus.isHardwareBacked,
+      passphraseEnabled: false,
+      isLocked: false,
+      securitySummary: nativeStatus.securitySummary,
+      detailedDisclosure: nativeStatus.detailedDisclosure,
+    };
+  }
+
+  async setSecret(
+    credentialRef: string,
+    rawApiKey: string,
+    mode: CredentialStorageMode,
+  ): Promise<void> {
+    const cleaned = rawApiKey.trim();
+    if (!cleaned) {
+      await this.deleteSecret(credentialRef);
+      return;
+    }
+    if (mode === 'session_only') {
+      this.sessionSecrets.set(credentialRef, cleaned);
+      await SecureCredentials.deleteSecret({ credentialRef });
+      return;
+    }
+    this.sessionSecrets.delete(credentialRef);
+    await SecureCredentials.setSecret({ credentialRef, rawApiKey: cleaned });
+  }
+
+  async getSecret(credentialRef: string): Promise<string | null> {
+    if (this.sessionSecrets.has(credentialRef)) {
+      return this.sessionSecrets.get(credentialRef) ?? null;
+    }
+    const res = await SecureCredentials.getSecret({ credentialRef });
+    return res.value ?? null;
+  }
+
+  async hasSecret(credentialRef: string): Promise<boolean> {
+    if (this.sessionSecrets.has(credentialRef)) return true;
+    const res = await SecureCredentials.hasSecret({ credentialRef });
+    return res.exists;
+  }
+
+  async deleteSecret(credentialRef: string): Promise<void> {
+    this.sessionSecrets.delete(credentialRef);
+    await SecureCredentials.deleteSecret({ credentialRef });
+  }
+
+  async enablePassphrase(_passphrase: string): Promise<void> {
+    // Hardware-backed Android Keystore handles encryption transparently
+  }
+
+  async unlockWithPassphrase(_passphrase: string): Promise<boolean> {
+    return true;
+  }
+
+  lock(): void {
+    // Handled by Android device lock screen / Keystore
+  }
+
+  async disablePassphrase(_currentPassphrase: string): Promise<boolean> {
+    return true;
+  }
+}
+
+export class AndroidSqliteStorage implements PlatformStorageAdapter {
+  readonly platform = 'android' as const;
+  readonly backendName = 'Android SQLite (WAL + FTS5) + App File Storage';
+
+  async init(): Promise<void> {
+    await NativeDatabase.init();
+  }
+
+  async listConversations(
+    options: ConversationQueryOptions = {},
+  ): Promise<{ items: Conversation[]; total: number }> {
+    return NativeDatabase.listConversations(options);
+  }
+
+  async getConversation(id: string): Promise<Conversation | null> {
+    const res = await NativeDatabase.getConversation({ id });
+    return res.item;
+  }
+
+  async saveConversation(conversation: Conversation): Promise<void> {
+    await NativeDatabase.saveConversation({ conversation });
+  }
+
+  async deleteConversation(id: string): Promise<void> {
+    await NativeDatabase.deleteConversation({ id });
+  }
+
+  async getMessages(conversationId: string): Promise<ChatMessage[]> {
+    const res = await NativeDatabase.getMessages({ conversationId });
+    return res.items;
+  }
+
+  async saveMessage(message: ChatMessage): Promise<void> {
+    await NativeDatabase.saveMessage({ message });
+  }
+
+  async deleteMessage(conversationId: string, messageId: string): Promise<void> {
+    await NativeDatabase.deleteMessage({ conversationId, messageId });
+  }
+
+  async deleteMessagesAfter(conversationId: string, afterSequenceIndex: number): Promise<void> {
+    await NativeDatabase.deleteMessagesAfter({ conversationId, afterSequenceIndex });
+  }
+
+  async listAccounts(): Promise<AccountProfile[]> {
+    const res = await NativeDatabase.listAccounts();
+    return res.items;
+  }
+
+  async saveAccount(account: AccountProfile): Promise<void> {
+    await NativeDatabase.saveAccount({ account });
+  }
+
+  async deleteAccount(accountId: string): Promise<void> {
+    await NativeDatabase.deleteAccount({ accountId });
+  }
+
+  async listModels(): Promise<ModelDefinition[]> {
+    const res = await NativeDatabase.listModels();
+    return res.items;
+  }
+
+  async saveModels(models: ModelDefinition[]): Promise<void> {
+    await NativeDatabase.saveModels({ models });
+  }
+
+  async saveModel(model: ModelDefinition): Promise<void> {
+    await NativeDatabase.saveModel({ model });
+  }
+
+  async deleteModel(compositeId: string): Promise<void> {
+    await NativeDatabase.deleteModel({ compositeId });
+  }
+
+  async listEditions(conversationId?: string): Promise<EpubEdition[]> {
+    const res = await NativeDatabase.listEditions({ conversationId });
+    return res.items;
+  }
+
+  async getEdition(editionId: string): Promise<EpubEdition | null> {
+    const res = await NativeDatabase.getEdition({ editionId });
+    return res.item;
+  }
+
+  async saveEdition(edition: EpubEdition, epubBytes: Uint8Array): Promise<void> {
+    await NativeDatabase.saveEdition({
+      edition,
+      epubBase64: bytesToBase64(epubBytes),
+    });
+  }
+
+  async updateEditionMetadata(edition: EpubEdition): Promise<void> {
+    await NativeDatabase.updateEditionMetadata({ edition });
+  }
+
+  async getEditionBinary(binaryStorageKey: string): Promise<Uint8Array | null> {
+    const res = await NativeDatabase.getEditionBinary({ binaryStorageKey });
+    if (!res.epubBase64) return null;
+    return base64ToBytes(res.epubBase64);
+  }
+
+  async deleteEdition(editionId: string): Promise<void> {
+    await NativeDatabase.deleteEdition({ editionId });
+  }
+
+  async getPreferences(): Promise<AppPreferences | null> {
+    const res = await NativeDatabase.getPreferences();
+    return res.value;
+  }
+
+  async savePreferences(prefs: AppPreferences): Promise<void> {
+    await NativeDatabase.savePreferences({ prefs });
+  }
+
+  async getStorageStats(): Promise<StorageStats> {
+    return NativeDatabase.getStorageStats();
+  }
+}
+
+export class AndroidEpubDelivery implements EpubDeliveryAdapter {
+  readonly platform = 'android' as const;
+
+  async getInstalledReadersInfo(): Promise<{
+    kindleInstalled: boolean;
+    koboInstalled: boolean;
+    epubHandlerCount: number;
+  }> {
+    return EpubDelivery.getInstalledReadersInfo();
+  }
+
+  async downloadOrSaveToDevice(
+    edition: EpubEdition,
+    epubBytes: Uint8Array,
+  ): Promise<DeliveryResult> {
+    return EpubDelivery.saveToDevice({
+      binaryStorageKey: edition.binaryStorageKey,
+      filename: buildEpubFilename(edition),
+      epubBase64: bytesToBase64(epubBytes),
+    });
+  }
+
+  async sendToKindle(edition: EpubEdition, epubBytes: Uint8Array): Promise<DeliveryResult> {
+    return EpubDelivery.sendToKindle({
+      binaryStorageKey: edition.binaryStorageKey,
+      filename: buildEpubFilename(edition),
+      title: edition.bookTitle,
+      epubBase64: bytesToBase64(epubBytes),
+    });
+  }
+
+  async openWithEreader(edition: EpubEdition, epubBytes: Uint8Array): Promise<DeliveryResult> {
+    return EpubDelivery.openWithEreader({
+      binaryStorageKey: edition.binaryStorageKey,
+      filename: buildEpubFilename(edition),
+      title: edition.bookTitle,
+      epubBase64: bytesToBase64(epubBytes),
+    });
+  }
+
+  async shareEpub(edition: EpubEdition, epubBytes: Uint8Array): Promise<DeliveryResult> {
+    return EpubDelivery.shareEpub({
+      binaryStorageKey: edition.binaryStorageKey,
+      filename: buildEpubFilename(edition),
+      title: edition.bookTitle,
+      epubBase64: bytesToBase64(epubBytes),
+    });
+  }
+}

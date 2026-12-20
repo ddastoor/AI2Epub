@@ -1,0 +1,1655 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapApp } from '@capacitor/app';
+import type {
+  AccountProfile,
+  AppPreferences,
+  ChatMessage,
+  ContextStrategyState,
+  Conversation,
+  CredentialStorageMode,
+  EpubEdition,
+  EpubExportSettings,
+  ModelDefinition,
+  NavSection,
+  ProviderId,
+  ThinkingCapability,
+  ThinkingSelection,
+} from '@/core/types';
+import {
+  BUILTIN_MODELS,
+  getEffectiveThinkingCapability,
+  makeCompositeModelId,
+  PROVIDERS,
+  resolveDiscoveredModel,
+  validateThinkingSelection,
+} from '@/core/models/capability-registry';
+import { getProviderAdapter, ProviderError } from '@/core/providers';
+import {
+  assessConversationContext,
+  prepareMessagesForApi,
+  type ContextAssessment,
+} from '@/core/chat/context-manager';
+import { generateValidatedEpub, type GeneratedEpubArtifact } from '@/core/epub/epub-generator';
+import { createId, maskApiKey, nowIso } from '@/core/utils/ids';
+import { getPlatformServices } from '@/platform';
+import type {
+  CredentialVaultStatus,
+  DeliveryResult,
+  StorageStats,
+} from '@/platform/storage-types';
+
+export interface ToastNotice {
+  id: string;
+  kind: 'info' | 'success' | 'warning' | 'error';
+  title: string;
+  detail?: string;
+}
+
+const DEFAULT_PREFERENCES: AppPreferences = {
+  theme: 'system',
+  defaultProviderId: 'gemini',
+  defaultAccountByProvider: {},
+  defaultModelByProvider: {
+    gemini: 'gemini-3-flash-preview',
+    claude: 'claude-sonnet-4-6',
+    openai: 'gpt-5',
+    openrouter: 'anthropic/claude-sonnet-4.6',
+  },
+  perModelThinkingPrefs: {},
+  defaultAuthorName: 'Personal Knowledge Archive',
+  defaultSystemPrompt:
+    'You are a thoughtful, thorough AI assistant. Structure long explanations clearly with headings, lists, tables, and well-formatted code blocks when helpful.',
+  vaultPassphraseEnabled: false,
+};
+
+interface AppContextValue {
+  isReady: boolean;
+  isAndroidNative: boolean;
+  activeNav: NavSection;
+  setActiveNav: (nav: NavSection) => void;
+  preferences: AppPreferences;
+  updatePreferences: (patch: Partial<AppPreferences>) => Promise<void>;
+  resolvedTheme: 'light' | 'dark';
+
+  // Storage & Vault status
+  vaultStatus: CredentialVaultStatus | null;
+  storageStats: StorageStats | null;
+  refreshStorageStats: () => Promise<void>;
+  enableVaultPassphrase: (passphrase: string) => Promise<void>;
+  unlockVaultPassphrase: (passphrase: string) => Promise<boolean>;
+  lockVault: () => void;
+  disableVaultPassphrase: (currentPassphrase: string) => Promise<boolean>;
+
+  // Accounts (Multiple API Keys per Provider)
+  accounts: AccountProfile[];
+  addAccount: (input: {
+    providerId: ProviderId;
+    label: string;
+    rawApiKey: string;
+    customBaseUrl?: string;
+    storageMode: CredentialStorageMode;
+    isDefaultForProvider: boolean;
+  }) => Promise<AccountProfile>;
+  updateAccount: (
+    accountId: string,
+    patch: {
+      label?: string;
+      rawApiKey?: string;
+      customBaseUrl?: string;
+      storageMode?: CredentialStorageMode;
+      isDefaultForProvider?: boolean;
+    },
+  ) => Promise<void>;
+  deleteAccount: (accountId: string) => Promise<void>;
+  testAndDiscoverForAccount: (accountId: string) => Promise<{
+    ok: boolean;
+    message: string;
+    discoveredCount: number;
+  }>;
+
+  // Models & Capability Registry
+  models: ModelDefinition[];
+  getModelsForProvider: (providerId: ProviderId) => ModelDefinition[];
+  getModelById: (providerId: ProviderId, modelId: string) => ModelDefinition | undefined;
+  addManualModel: (input: {
+    providerId: ProviderId;
+    modelId: string;
+    displayName: string;
+    contextWindow: number;
+    maxOutputTokens: number;
+    thinkingCapability?: ThinkingCapability;
+  }) => Promise<ModelDefinition>;
+  saveModelCapabilityOverride: (
+    compositeId: string,
+    override: ThinkingCapability | undefined,
+  ) => Promise<void>;
+  deleteCustomModel: (compositeId: string) => Promise<void>;
+
+  // Active Chat Selection (Provider -> Account -> Model -> Thinking)
+  activeProviderId: ProviderId;
+  activeAccountId: string | undefined;
+  activeModelId: string;
+  activeModel: ModelDefinition | undefined;
+  activeThinkingCapability: ThinkingCapability;
+  activeThinkingSelection: ThinkingSelection;
+  thinkingAdjustmentNotice: string | null;
+  selectProvider: (providerId: ProviderId) => Promise<void>;
+  selectAccount: (accountId: string | undefined) => Promise<void>;
+  selectModel: (modelId: string, providerOverride?: ProviderId) => Promise<void>;
+  selectThinking: (selection: ThinkingSelection, saveAsModelDefault?: boolean) => Promise<void>;
+
+  // Conversations & History
+  conversations: Conversation[];
+  totalConversationCount: number;
+  activeConversation: Conversation | null;
+  activeMessages: ChatMessage[];
+  searchConversations: (query: string, folderTag?: string) => Promise<Conversation[]>;
+  startNewChat: () => void;
+  openConversation: (conversationId: string) => Promise<void>;
+  renameConversation: (conversationId: string, newTitle: string) => Promise<void>;
+  setConversationTag: (conversationId: string, folderTag: string) => Promise<void>;
+  deleteConversation: (conversationId: string) => Promise<void>;
+
+  // Streaming Chat Execution & Context Management
+  isStreaming: boolean;
+  contextAssessment: ContextAssessment;
+  sendMessage: (promptText: string) => Promise<void>;
+  stopGeneration: () => void;
+  regenerateAssistantMessage: (assistantMessageId: string) => Promise<void>;
+  editAndResendUserMessage: (userMessageId: string, newText: string) => Promise<void>;
+  deleteSingleMessage: (messageId: string) => Promise<void>;
+  updateContextStrategy: (strategy: ContextStrategyState) => Promise<void>;
+  generateAiContextSummary: () => Promise<void>;
+
+  // EPUB Library & Delivery
+  editions: EpubEdition[];
+  epubModalConversationId: string | null;
+  openEpubCustomizer: (conversationId: string) => void;
+  closeEpubCustomizer: () => void;
+  createEpubEdition: (
+    conversationId: string,
+    settings: EpubExportSettings,
+  ) => Promise<GeneratedEpubArtifact>;
+  renameEdition: (editionId: string, editionName: string, bookTitle: string) => Promise<void>;
+  deleteEdition: (editionId: string) => Promise<void>;
+  deliverEdition: (
+    editionId: string,
+    action: 'download' | 'send_to_kindle' | 'open_with_ereader' | 'share_epub',
+  ) => Promise<DeliveryResult>;
+  getEditionBytes: (edition: EpubEdition) => Promise<Uint8Array | null>;
+
+  // Toasts & Reload
+  toasts: ToastNotice[];
+  pushToast: (toast: Omit<ToastNotice, 'id'>) => void;
+  dismissToast: (id: string) => void;
+  reloadAllData: () => Promise<void>;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const services = useMemo(() => getPlatformServices(), []);
+  const { storage, vault, delivery, isAndroidNative } = services;
+
+  const [isReady, setIsReady] = useState(false);
+  const [activeNav, setActiveNav] = useState<NavSection>('chat');
+  const [preferences, setPreferences] = useState<AppPreferences>(DEFAULT_PREFERENCES);
+  const [vaultStatus, setVaultStatus] = useState<CredentialVaultStatus | null>(null);
+  const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
+
+  const [accounts, setAccounts] = useState<AccountProfile[]>([]);
+  const [models, setModels] = useState<ModelDefinition[]>(BUILTIN_MODELS);
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [totalConversationCount, setTotalConversationCount] = useState(0);
+  const [activeConversation, setActiveConversation] = useState<Conversation | null>(null);
+  const [activeMessages, setActiveMessages] = useState<ChatMessage[]>([]);
+  const [editions, setEditions] = useState<EpubEdition[]>([]);
+
+  // Active 4-tier selection state
+  const [activeProviderId, setActiveProviderId] = useState<ProviderId>('gemini');
+  const [activeAccountId, setActiveAccountId] = useState<string | undefined>(undefined);
+  const [activeModelId, setActiveModelId] = useState<string>('gemini-3-flash-preview');
+  const [activeThinkingSelection, setActiveThinkingSelection] = useState<ThinkingSelection>({
+    kind: 'discrete_levels',
+    level: 'medium',
+    label: 'Medium',
+  });
+  const [thinkingAdjustmentNotice, setThinkingAdjustmentNotice] = useState<string | null>(null);
+
+  const [isStreaming, setIsStreaming] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const [epubModalConversationId, setEpubModalConversationId] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastNotice[]>([]);
+
+  const pushToast = useCallback((toast: Omit<ToastNotice, 'id'>) => {
+    const id = createId('toast');
+    setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 5500);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  // Theme resolution
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const handler = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, []);
+
+  const resolvedTheme: 'light' | 'dark' =
+    preferences.theme === 'system' ? (systemDark ? 'dark' : 'light') : preferences.theme;
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', resolvedTheme === 'dark');
+    }
+  }, [resolvedTheme]);
+
+  // Android hardware back button handling
+  useEffect(() => {
+    if (!isAndroidNative) return;
+    let handle: { remove: () => Promise<void> } | null = null;
+    CapApp.addListener('backButton', ({ canGoBack }) => {
+      if (epubModalConversationId) {
+        setEpubModalConversationId(null);
+      } else if (activeNav !== 'chat') {
+        setActiveNav('chat');
+      } else if (!canGoBack) {
+        CapApp.minimizeApp().catch(() => {});
+      }
+    })
+      .then((h) => {
+        handle = h;
+      })
+      .catch(() => {});
+    return () => {
+      handle?.remove().catch(() => {});
+    };
+  }, [isAndroidNative, epubModalConversationId, activeNav]);
+
+  const mergeWithBuiltinModels = useCallback((stored: ModelDefinition[]): ModelDefinition[] => {
+    const map = new Map<string, ModelDefinition>();
+    for (const b of BUILTIN_MODELS) {
+      map.set(b.compositeId, b);
+    }
+    for (const s of stored) {
+      const existing = map.get(s.compositeId);
+      if (existing) {
+        // Keep fresh built-in definitions while preserving user capability overrides
+        map.set(s.compositeId, {
+          ...existing,
+          contextWindow: s.contextWindow || existing.contextWindow,
+          maxOutputTokens: s.maxOutputTokens || existing.maxOutputTokens,
+          userCapabilityOverride: s.userCapabilityOverride,
+          updatedAt: s.updatedAt || existing.updatedAt,
+        });
+      } else {
+        map.set(s.compositeId, s);
+      }
+    }
+    return Array.from(map.values());
+  }, []);
+
+  const refreshStorageStats = useCallback(async () => {
+    const stats = await storage.getStorageStats();
+    setStorageStats(stats);
+  }, [storage]);
+
+  const reloadAllData = useCallback(async () => {
+    await storage.init();
+    await vault.init();
+    const [storedPrefs, storedAccounts, storedModels, convResult, storedEditions, vStatus, stats] =
+      await Promise.all([
+        storage.getPreferences(),
+        storage.listAccounts(),
+        storage.listModels(),
+        storage.listConversations({ limit: 500 }),
+        storage.listEditions(),
+        vault.getStatus(),
+        storage.getStorageStats(),
+      ]);
+
+    const mergedPrefs: AppPreferences = {
+      ...DEFAULT_PREFERENCES,
+      ...(storedPrefs ?? {}),
+      defaultAccountByProvider: {
+        ...DEFAULT_PREFERENCES.defaultAccountByProvider,
+        ...(storedPrefs?.defaultAccountByProvider ?? {}),
+      },
+      defaultModelByProvider: {
+        ...DEFAULT_PREFERENCES.defaultModelByProvider,
+        ...(storedPrefs?.defaultModelByProvider ?? {}),
+      },
+      perModelThinkingPrefs: {
+        ...(storedPrefs?.perModelThinkingPrefs ?? {}),
+      },
+    };
+
+    const mergedModels = mergeWithBuiltinModels(storedModels);
+    setPreferences(mergedPrefs);
+    setAccounts(storedAccounts);
+    setModels(mergedModels);
+    setConversations(convResult.items);
+    setTotalConversationCount(convResult.total);
+    setEditions(storedEditions);
+    setVaultStatus(vStatus);
+    setStorageStats(stats);
+
+    // Initialize default selection
+    const prov = mergedPrefs.defaultProviderId || 'gemini';
+    const providerAccounts = storedAccounts.filter((a) => a.providerId === prov);
+    const defaultAcc =
+      providerAccounts.find((a) => a.id === mergedPrefs.defaultAccountByProvider[prov]) ??
+      providerAccounts.find((a) => a.isDefaultForProvider) ??
+      providerAccounts[0];
+
+    const providerModels = mergedModels.filter((m) => m.providerId === prov);
+    const defaultModelId =
+      mergedPrefs.defaultModelByProvider[prov] ?? providerModels[0]?.modelId ?? 'gemini-3-flash-preview';
+    const selectedModel =
+      providerModels.find((m) => m.modelId === defaultModelId) ?? providerModels[0];
+
+    setActiveProviderId(prov);
+    setActiveAccountId(defaultAcc?.id);
+    if (selectedModel) {
+      setActiveModelId(selectedModel.modelId);
+      const cap = getEffectiveThinkingCapability(selectedModel);
+      const savedPref = mergedPrefs.perModelThinkingPrefs[selectedModel.compositeId];
+      const validated = validateThinkingSelection(cap, savedPref);
+      setActiveThinkingSelection(validated.selection);
+    }
+    setIsReady(true);
+  }, [storage, vault, mergeWithBuiltinModels]);
+
+  useEffect(() => {
+    reloadAllData().catch((err) => {
+      console.error('Initialization failed:', err);
+      setIsReady(true);
+    });
+  }, [reloadAllData]);
+
+  const updatePreferences = useCallback(
+    async (patch: Partial<AppPreferences>) => {
+      setPreferences((prev) => {
+        const next: AppPreferences = {
+          ...prev,
+          ...patch,
+          defaultAccountByProvider: {
+            ...prev.defaultAccountByProvider,
+            ...(patch.defaultAccountByProvider ?? {}),
+          },
+          defaultModelByProvider: {
+            ...prev.defaultModelByProvider,
+            ...(patch.defaultModelByProvider ?? {}),
+          },
+          perModelThinkingPrefs: {
+            ...prev.perModelThinkingPrefs,
+            ...(patch.perModelThinkingPrefs ?? {}),
+          },
+        };
+        storage.savePreferences(next).catch(console.error);
+        return next;
+      });
+    },
+    [storage],
+  );
+
+  // Vault controls
+  const enableVaultPassphrase = useCallback(
+    async (passphrase: string) => {
+      await vault.enablePassphrase(passphrase);
+      await updatePreferences({ vaultPassphraseEnabled: true });
+      setVaultStatus(await vault.getStatus());
+      pushToast({
+        kind: 'success',
+        title: 'Passphrase Vault Enabled',
+        detail: 'All stored API keys in this browser are now AES-256-GCM encrypted at rest.',
+      });
+    },
+    [vault, updatePreferences, pushToast],
+  );
+
+  const unlockVaultPassphrase = useCallback(
+    async (passphrase: string) => {
+      const ok = await vault.unlockWithPassphrase(passphrase);
+      setVaultStatus(await vault.getStatus());
+      if (ok) {
+        pushToast({ kind: 'success', title: 'Credential Vault Unlocked' });
+      } else {
+        pushToast({ kind: 'error', title: 'Incorrect Master Passphrase' });
+      }
+      return ok;
+    },
+    [vault, pushToast],
+  );
+
+  const lockVault = useCallback(() => {
+    vault.lock();
+    vault.getStatus().then(setVaultStatus).catch(console.error);
+    pushToast({ kind: 'info', title: 'Credential Vault Locked' });
+  }, [vault, pushToast]);
+
+  const disableVaultPassphrase = useCallback(
+    async (currentPassphrase: string) => {
+      const ok = await vault.disablePassphrase(currentPassphrase);
+      if (ok) {
+        await updatePreferences({ vaultPassphraseEnabled: false });
+        setVaultStatus(await vault.getStatus());
+        pushToast({ kind: 'info', title: 'Master Passphrase Disabled' });
+      }
+      return ok;
+    },
+    [vault, updatePreferences, pushToast],
+  );
+
+  // Model helpers
+  const getModelsForProvider = useCallback(
+    (providerId: ProviderId) => models.filter((m) => m.providerId === providerId),
+    [models],
+  );
+
+  const getModelById = useCallback(
+    (providerId: ProviderId, modelId: string) =>
+      models.find((m) => m.providerId === providerId && m.modelId === modelId),
+    [models],
+  );
+
+  const activeModel = useMemo(
+    () => getModelById(activeProviderId, activeModelId),
+    [getModelById, activeProviderId, activeModelId],
+  );
+
+  const activeThinkingCapability = useMemo(
+    () => getEffectiveThinkingCapability(activeModel),
+    [activeModel],
+  );
+
+  // Account CRUD (Multiple API keys per provider)
+  const addAccount = useCallback(
+    async (input: {
+      providerId: ProviderId;
+      label: string;
+      rawApiKey: string;
+      customBaseUrl?: string;
+      storageMode: CredentialStorageMode;
+      isDefaultForProvider: boolean;
+    }): Promise<AccountProfile> => {
+      const now = nowIso();
+      const id = createId('acct');
+      const credentialRef = `cred_${id}`;
+      await vault.setSecret(credentialRef, input.rawApiKey, input.storageMode);
+
+      const existingSameProvider = accounts.filter((a) => a.providerId === input.providerId);
+      const shouldBeDefault = input.isDefaultForProvider || existingSameProvider.length === 0;
+
+      if (shouldBeDefault) {
+        for (const other of existingSameProvider) {
+          if (other.isDefaultForProvider) {
+            await storage.saveAccount({ ...other, isDefaultForProvider: false, updatedAt: now });
+          }
+        }
+      }
+
+      const profile: AccountProfile = {
+        id,
+        providerId: input.providerId,
+        label: input.label.trim() || `${PROVIDERS[input.providerId].shortName} Key ${existingSameProvider.length + 1}`,
+        customBaseUrl: input.customBaseUrl?.trim() || undefined,
+        storageMode: input.storageMode,
+        credentialRef,
+        keyPreview: maskApiKey(input.rawApiKey),
+        isDefaultForProvider: shouldBeDefault,
+        lastHealthStatus: 'untested',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await storage.saveAccount(profile);
+      const updated = await storage.listAccounts();
+      setAccounts(updated);
+
+      if (shouldBeDefault) {
+        await updatePreferences({
+          defaultAccountByProvider: { [input.providerId]: profile.id },
+        });
+      }
+
+      if (activeProviderId === input.providerId && !activeAccountId) {
+        setActiveAccountId(profile.id);
+      }
+
+      pushToast({
+        kind: 'success',
+        title: `Saved "${profile.label}"`,
+        detail: `${PROVIDERS[profile.providerId].name} profile ready.`,
+      });
+      return profile;
+    },
+    [accounts, vault, storage, updatePreferences, activeProviderId, activeAccountId, pushToast],
+  );
+
+  const updateAccount = useCallback(
+    async (
+      accountId: string,
+      patch: {
+        label?: string;
+        rawApiKey?: string;
+        customBaseUrl?: string;
+        storageMode?: CredentialStorageMode;
+        isDefaultForProvider?: boolean;
+      },
+    ) => {
+      const existing = accounts.find((a) => a.id === accountId);
+      if (!existing) return;
+      const now = nowIso();
+
+      const nextStorageMode = patch.storageMode ?? existing.storageMode;
+      if (patch.rawApiKey && patch.rawApiKey.trim()) {
+        await vault.setSecret(existing.credentialRef, patch.rawApiKey.trim(), nextStorageMode);
+      } else if (patch.storageMode && patch.storageMode !== existing.storageMode) {
+        const currentSecret = await vault.getSecret(existing.credentialRef);
+        if (currentSecret) {
+          await vault.setSecret(existing.credentialRef, currentSecret, nextStorageMode);
+        }
+      }
+
+      if (patch.isDefaultForProvider) {
+        for (const other of accounts) {
+          if (other.providerId === existing.providerId && other.id !== existing.id && other.isDefaultForProvider) {
+            await storage.saveAccount({ ...other, isDefaultForProvider: false, updatedAt: now });
+          }
+        }
+      }
+
+      const nextAccount: AccountProfile = {
+        ...existing,
+        label: patch.label?.trim() || existing.label,
+        customBaseUrl:
+          patch.customBaseUrl !== undefined
+            ? patch.customBaseUrl.trim() || undefined
+            : existing.customBaseUrl,
+        storageMode: nextStorageMode,
+        keyPreview:
+          patch.rawApiKey && patch.rawApiKey.trim()
+            ? maskApiKey(patch.rawApiKey.trim())
+            : existing.keyPreview,
+        isDefaultForProvider: patch.isDefaultForProvider ?? existing.isDefaultForProvider,
+        updatedAt: now,
+      };
+
+      await storage.saveAccount(nextAccount);
+      setAccounts(await storage.listAccounts());
+      if (nextAccount.isDefaultForProvider) {
+        await updatePreferences({
+          defaultAccountByProvider: { [nextAccount.providerId]: nextAccount.id },
+        });
+      }
+      pushToast({ kind: 'success', title: `Updated "${nextAccount.label}"` });
+    },
+    [accounts, vault, storage, updatePreferences, pushToast],
+  );
+
+  const deleteAccount = useCallback(
+    async (accountId: string) => {
+      const target = accounts.find((a) => a.id === accountId);
+      if (!target) return;
+      await vault.deleteSecret(target.credentialRef);
+      await storage.deleteAccount(accountId);
+      const updated = await storage.listAccounts();
+      setAccounts(updated);
+      if (activeAccountId === accountId) {
+        const fallback = updated.find((a) => a.providerId === activeProviderId);
+        setActiveAccountId(fallback?.id);
+      }
+      pushToast({ kind: 'info', title: `Removed API key "${target.label}"` });
+    },
+    [accounts, vault, storage, activeAccountId, activeProviderId, pushToast],
+  );
+
+  const testAndDiscoverForAccount = useCallback(
+    async (accountId: string) => {
+      const account = accounts.find((a) => a.id === accountId);
+      if (!account) {
+        return { ok: false, message: 'Account profile not found.', discoveredCount: 0 };
+      }
+      const rawKey = await vault.getSecret(account.credentialRef);
+      if (!rawKey) {
+        return {
+          ok: false,
+          message:
+            vaultStatus?.isLocked
+              ? 'Credential Vault is locked. Unlock it first.'
+              : 'No API key found for this profile (session-only keys clear on restart).',
+          discoveredCount: 0,
+        };
+      }
+
+      const adapter = getProviderAdapter(account.providerId);
+      const result = await adapter.validateAndDiscoverModels(rawKey, account.customBaseUrl);
+      const now = nowIso();
+      const updatedAccount: AccountProfile = {
+        ...account,
+        lastValidatedAt: now,
+        lastHealthStatus: result.status,
+        lastHealthMessage: result.message,
+        updatedAt: now,
+      };
+      await storage.saveAccount(updatedAccount);
+      setAccounts(await storage.listAccounts());
+
+      if (result.discoveredModels.length > 0) {
+        // Preserve any existing user capability overrides while merging newly discovered models
+        const currentById = new Map(models.map((m) => [m.compositeId, m]));
+        const toSave: ModelDefinition[] = result.discoveredModels.map((disc) => {
+          const prev = currentById.get(disc.compositeId);
+          return prev?.userCapabilityOverride
+            ? { ...disc, userCapabilityOverride: prev.userCapabilityOverride }
+            : disc;
+        });
+        await storage.saveModels(toSave);
+        setModels(mergeWithBuiltinModels(await storage.listModels()));
+      }
+
+      const ok = result.status === 'valid';
+      pushToast({
+        kind: ok ? 'success' : result.status === 'rate_limited' ? 'warning' : 'error',
+        title: ok ? `${account.label} Verified` : `${account.label}: ${result.status}`,
+        detail: result.message,
+      });
+
+      return {
+        ok,
+        message: result.message,
+        discoveredCount: result.discoveredModels.length,
+      };
+    },
+    [accounts, vault, vaultStatus, storage, models, mergeWithBuiltinModels, pushToast],
+  );
+
+  // Manual models & capability overrides
+  const addManualModel = useCallback(
+    async (input: {
+      providerId: ProviderId;
+      modelId: string;
+      displayName: string;
+      contextWindow: number;
+      maxOutputTokens: number;
+      thinkingCapability?: ThinkingCapability;
+    }): Promise<ModelDefinition> => {
+      const base = resolveDiscoveredModel(input.providerId, input.modelId.trim(), 'manual', {
+        displayName: input.displayName.trim() || input.modelId.trim(),
+        contextWindow: input.contextWindow,
+        maxOutputTokens: input.maxOutputTokens,
+      });
+      const finalModel: ModelDefinition = {
+        ...base,
+        userCapabilityOverride: input.thinkingCapability,
+        updatedAt: nowIso(),
+      };
+      await storage.saveModel(finalModel);
+      setModels(mergeWithBuiltinModels(await storage.listModels()));
+      pushToast({
+        kind: 'success',
+        title: `Added model "${finalModel.displayName}"`,
+      });
+      return finalModel;
+    },
+    [storage, mergeWithBuiltinModels, pushToast],
+  );
+
+  const saveModelCapabilityOverride = useCallback(
+    async (compositeId: string, override: ThinkingCapability | undefined) => {
+      const target = models.find((m) => m.compositeId === compositeId);
+      if (!target) return;
+      const updated: ModelDefinition = {
+        ...target,
+        userCapabilityOverride: override,
+        updatedAt: nowIso(),
+      };
+      await storage.saveModel(updated);
+      const nextList = mergeWithBuiltinModels(await storage.listModels());
+      setModels(nextList);
+
+      // Re-validate active thinking selection immediately if this is the active model
+      if (activeModel?.compositeId === compositeId) {
+        const nextCap = getEffectiveThinkingCapability(updated);
+        const validated = validateThinkingSelection(nextCap, activeThinkingSelection);
+        setActiveThinkingSelection(validated.selection);
+        setThinkingAdjustmentNotice(validated.adjustmentReason ?? null);
+      }
+      pushToast({
+        kind: 'success',
+        title: override ? 'Saved Capability Override' : 'Restored Default Model Capabilities',
+      });
+    },
+    [models, storage, mergeWithBuiltinModels, activeModel, activeThinkingSelection, pushToast],
+  );
+
+  const deleteCustomModel = useCallback(
+    async (compositeId: string) => {
+      await storage.deleteModel(compositeId);
+      setModels(mergeWithBuiltinModels(await storage.listModels()));
+      pushToast({ kind: 'info', title: 'Removed custom model' });
+    },
+    [storage, mergeWithBuiltinModels, pushToast],
+  );
+
+  // Sync active selection onto active conversation cleanly
+  const persistSelectionToActiveConversation = useCallback(
+    async (
+      nextProviderId: ProviderId,
+      nextAccountId: string | undefined,
+      nextModelId: string,
+      nextThinking: ThinkingSelection,
+    ) => {
+      if (!activeConversation) return;
+      const updated: Conversation = {
+        ...activeConversation,
+        activeProviderId: nextProviderId,
+        activeAccountId: nextAccountId,
+        activeModelId: nextModelId,
+        activeThinkingSelection: nextThinking,
+      };
+      setActiveConversation(updated);
+      await storage.saveConversation(updated);
+      setConversations((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    },
+    [activeConversation, storage],
+  );
+
+  const selectProvider = useCallback(
+    async (providerId: ProviderId) => {
+      setActiveProviderId(providerId);
+      const provAccounts = accounts.filter((a) => a.providerId === providerId);
+      const chosenAccount =
+        provAccounts.find((a) => a.id === preferences.defaultAccountByProvider[providerId]) ??
+        provAccounts.find((a) => a.isDefaultForProvider) ??
+        provAccounts[0];
+      const nextAccId = chosenAccount?.id;
+      setActiveAccountId(nextAccId);
+
+      const provModels = models.filter((m) => m.providerId === providerId);
+      const preferredModelId = preferences.defaultModelByProvider[providerId];
+      const chosenModel =
+        provModels.find((m) => m.modelId === preferredModelId) ?? provModels[0];
+
+      const nextModelId = chosenModel?.modelId ?? '';
+      setActiveModelId(nextModelId);
+
+      const cap = getEffectiveThinkingCapability(chosenModel);
+      const savedModelPref = chosenModel
+        ? preferences.perModelThinkingPrefs[chosenModel.compositeId]
+        : undefined;
+      const validated = validateThinkingSelection(cap, savedModelPref);
+      setActiveThinkingSelection(validated.selection);
+      setThinkingAdjustmentNotice(validated.adjustmentReason ?? null);
+
+      await persistSelectionToActiveConversation(
+        providerId,
+        nextAccId,
+        nextModelId,
+        validated.selection,
+      );
+    },
+    [accounts, models, preferences, persistSelectionToActiveConversation],
+  );
+
+  const selectAccount = useCallback(
+    async (accountId: string | undefined) => {
+      setActiveAccountId(accountId);
+      await persistSelectionToActiveConversation(
+        activeProviderId,
+        accountId,
+        activeModelId,
+        activeThinkingSelection,
+      );
+    },
+    [activeProviderId, activeModelId, activeThinkingSelection, persistSelectionToActiveConversation],
+  );
+
+  const selectModel = useCallback(
+    async (modelId: string, providerOverride?: ProviderId) => {
+      const targetProvider = providerOverride ?? activeProviderId;
+      let nextAccId = activeAccountId;
+      if (targetProvider !== activeProviderId) {
+        setActiveProviderId(targetProvider);
+        const provAccounts = accounts.filter((a) => a.providerId === targetProvider);
+        const chosenAccount =
+          provAccounts.find((a) => a.id === preferences.defaultAccountByProvider[targetProvider]) ??
+          provAccounts.find((a) => a.isDefaultForProvider) ??
+          provAccounts[0];
+        nextAccId = chosenAccount?.id;
+        setActiveAccountId(nextAccId);
+      }
+
+      setActiveModelId(modelId);
+      const chosenModel = models.find(
+        (m) => m.providerId === targetProvider && m.modelId === modelId,
+      );
+      const cap = getEffectiveThinkingCapability(chosenModel);
+      const compositeId = makeCompositeModelId(targetProvider, modelId);
+      const savedPref = preferences.perModelThinkingPrefs[compositeId];
+      const validated = validateThinkingSelection(cap, savedPref);
+      setActiveThinkingSelection(validated.selection);
+      setThinkingAdjustmentNotice(validated.adjustmentReason ?? null);
+
+      await persistSelectionToActiveConversation(
+        targetProvider,
+        nextAccId,
+        modelId,
+        validated.selection,
+      );
+    },
+    [
+      activeProviderId,
+      activeAccountId,
+      accounts,
+      models,
+      preferences,
+      persistSelectionToActiveConversation,
+    ],
+  );
+
+  const selectThinking = useCallback(
+    async (selection: ThinkingSelection, saveAsModelDefault = true) => {
+      const validated = validateThinkingSelection(activeThinkingCapability, selection);
+      setActiveThinkingSelection(validated.selection);
+      setThinkingAdjustmentNotice(validated.adjustmentReason ?? null);
+
+      if (saveAsModelDefault && activeModel) {
+        await updatePreferences({
+          perModelThinkingPrefs: {
+            [activeModel.compositeId]: validated.selection,
+          },
+        });
+      }
+
+      await persistSelectionToActiveConversation(
+        activeProviderId,
+        activeAccountId,
+        activeModelId,
+        validated.selection,
+      );
+    },
+    [
+      activeThinkingCapability,
+      activeModel,
+      updatePreferences,
+      persistSelectionToActiveConversation,
+      activeProviderId,
+      activeAccountId,
+      activeModelId,
+    ],
+  );
+
+  // Conversations & History
+  const refreshConversationList = useCallback(async () => {
+    const res = await storage.listConversations({ limit: 500 });
+    setConversations(res.items);
+    setTotalConversationCount(res.total);
+    await refreshStorageStats();
+  }, [storage, refreshStorageStats]);
+
+  const searchConversations = useCallback(
+    async (query: string, folderTag?: string) => {
+      const res = await storage.listConversations({
+        search: query,
+        folderTag,
+        limit: 500,
+      });
+      return res.items;
+    },
+    [storage],
+  );
+
+  const startNewChat = useCallback(() => {
+    if (isStreaming) {
+      abortRef.current?.abort();
+    }
+    setActiveConversation(null);
+    setActiveMessages([]);
+    setActiveNav('chat');
+    setThinkingAdjustmentNotice(null);
+
+    // Restore saved default thinking for current model
+    const cap = getEffectiveThinkingCapability(activeModel);
+    const savedPref = activeModel ? preferences.perModelThinkingPrefs[activeModel.compositeId] : undefined;
+    const validated = validateThinkingSelection(cap, savedPref);
+    setActiveThinkingSelection(validated.selection);
+  }, [isStreaming, activeModel, preferences]);
+
+  const openConversation = useCallback(
+    async (conversationId: string) => {
+      if (isStreaming) {
+        abortRef.current?.abort();
+      }
+      const [conv, msgs] = await Promise.all([
+        storage.getConversation(conversationId),
+        storage.getMessages(conversationId),
+      ]);
+      if (!conv) {
+        pushToast({ kind: 'error', title: 'Conversation not found' });
+        return;
+      }
+
+      setActiveConversation(conv);
+      setActiveMessages(msgs);
+      setActiveProviderId(conv.activeProviderId);
+
+      // Verify saved account still exists, otherwise pick default for provider
+      const provAccounts = accounts.filter((a) => a.providerId === conv.activeProviderId);
+      const matchedAcc =
+        provAccounts.find((a) => a.id === conv.activeAccountId) ??
+        provAccounts.find((a) => a.isDefaultForProvider) ??
+        provAccounts[0];
+      setActiveAccountId(matchedAcc?.id);
+
+      setActiveModelId(conv.activeModelId);
+      const matchedModel = models.find(
+        (m) => m.providerId === conv.activeProviderId && m.modelId === conv.activeModelId,
+      );
+      const cap = getEffectiveThinkingCapability(matchedModel);
+      const preferred =
+        conv.activeThinkingSelection ??
+        (matchedModel ? preferences.perModelThinkingPrefs[matchedModel.compositeId] : undefined);
+      const validated = validateThinkingSelection(cap, preferred);
+      setActiveThinkingSelection(validated.selection);
+      setThinkingAdjustmentNotice(validated.adjustmentReason ?? null);
+      setActiveNav('chat');
+    },
+    [isStreaming, storage, accounts, models, preferences, pushToast],
+  );
+
+  const renameConversation = useCallback(
+    async (conversationId: string, newTitle: string) => {
+      const trimmed = newTitle.trim();
+      if (!trimmed) return;
+      const existing = await storage.getConversation(conversationId);
+      if (!existing) return;
+      const updated: Conversation = {
+        ...existing,
+        title: trimmed,
+        updatedAt: nowIso(),
+      };
+      await storage.saveConversation(updated);
+      if (activeConversation?.id === conversationId) {
+        setActiveConversation(updated);
+      }
+      await refreshConversationList();
+    },
+    [storage, activeConversation, refreshConversationList],
+  );
+
+  const setConversationTag = useCallback(
+    async (conversationId: string, folderTag: string) => {
+      const existing = await storage.getConversation(conversationId);
+      if (!existing) return;
+      const updated: Conversation = {
+        ...existing,
+        folderTag: folderTag.trim() || undefined,
+        updatedAt: nowIso(),
+      };
+      await storage.saveConversation(updated);
+      if (activeConversation?.id === conversationId) {
+        setActiveConversation(updated);
+      }
+      await refreshConversationList();
+    },
+    [storage, activeConversation, refreshConversationList],
+  );
+
+  const deleteConversation = useCallback(
+    async (conversationId: string) => {
+      await storage.deleteConversation(conversationId);
+      if (activeConversation?.id === conversationId) {
+        setActiveConversation(null);
+        setActiveMessages([]);
+      }
+      await refreshConversationList();
+      pushToast({
+        kind: 'info',
+        title: 'Conversation Deleted',
+        detail: 'Existing EPUB editions created from it remain preserved in your EPUB Library.',
+      });
+    },
+    [storage, activeConversation, refreshConversationList, pushToast],
+  );
+
+  // Context assessment
+  const contextAssessment = useMemo(
+    () =>
+      assessConversationContext(
+        activeMessages,
+        activeConversation?.systemPrompt ?? preferences.defaultSystemPrompt,
+        activeModel,
+      ),
+    [activeMessages, activeConversation, preferences.defaultSystemPrompt, activeModel],
+  );
+
+  const updateContextStrategy = useCallback(
+    async (strategy: ContextStrategyState) => {
+      if (!activeConversation) return;
+      const updated: Conversation = {
+        ...activeConversation,
+        contextStrategyState: { ...strategy, updatedAt: nowIso() },
+      };
+      setActiveConversation(updated);
+      await storage.saveConversation(updated);
+      setConversations((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+    },
+    [activeConversation, storage],
+  );
+
+  // Core helper to stream an assistant turn against the selected provider/account/model/thinking
+  const runAssistantTurn = useCallback(
+    async (conv: Conversation, historyBeforeAssistant: ChatMessage[]) => {
+      const account = accounts.find((a) => a.id === activeAccountId);
+      if (!account) {
+        pushToast({
+          kind: 'warning',
+          title: `No ${PROVIDERS[activeProviderId].name} API key configured`,
+          detail: 'Add an API key profile in API Key Configuration to start chatting.',
+        });
+        setActiveNav('accounts');
+        return;
+      }
+
+      const rawApiKey = await vault.getSecret(account.credentialRef);
+      if (!rawApiKey) {
+        pushToast({
+          kind: 'warning',
+          title: vaultStatus?.isLocked ? 'Credential Vault Locked' : 'Missing API Key',
+          detail: vaultStatus?.isLocked
+            ? 'Unlock your Master Passphrase Vault in API Key Configuration.'
+            : 'Re-enter this session-only API key in API Key Configuration.',
+        });
+        setActiveNav('accounts');
+        return;
+      }
+
+      const modelDef =
+        getModelById(activeProviderId, activeModelId) ??
+        resolveDiscoveredModel(activeProviderId, activeModelId, 'manual');
+      const capability = getEffectiveThinkingCapability(modelDef);
+      const { selection: validatedThinking } = validateThinkingSelection(
+        capability,
+        activeThinkingSelection,
+      );
+
+      const nextSeq =
+        historyBeforeAssistant.length > 0
+          ? Math.max(...historyBeforeAssistant.map((m) => m.sequenceIndex)) + 1
+          : 0;
+      const now = nowIso();
+      const assistantMsgId = createId('msg');
+
+      const assistantPlaceholder: ChatMessage = {
+        id: assistantMsgId,
+        conversationId: conv.id,
+        sequenceIndex: nextSeq,
+        role: 'assistant',
+        rawMarkdown: '',
+        reasoningSummary: '',
+        providerId: activeProviderId,
+        accountProfileId: account.id,
+        accountLabelSnapshot: account.label,
+        modelId: modelDef.modelId,
+        modelDisplayNameSnapshot: modelDef.displayName,
+        thinkingConfigUsed: validatedThinking,
+        status: 'streaming',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await storage.saveMessage(assistantPlaceholder);
+      setActiveMessages([...historyBeforeAssistant, assistantPlaceholder]);
+
+      const prepared = prepareMessagesForApi(
+        historyBeforeAssistant,
+        conv.systemPrompt ?? preferences.defaultSystemPrompt,
+        conv.contextStrategyState,
+      );
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setIsStreaming(true);
+
+      let accText = '';
+      let accReasoning = '';
+      let lastUsage = assistantPlaceholder.usageMetadata;
+      let lastFlushTs = Date.now();
+
+      try {
+        const adapter = getProviderAdapter(activeProviderId);
+        const result = await adapter.streamChat(
+          {
+            apiKey: rawApiKey,
+            baseUrl: account.customBaseUrl,
+            model: modelDef,
+            messages: prepared.messagesToSend,
+            systemPrompt: prepared.systemPromptWithContext,
+            thinkingCapability: capability,
+            thinkingSelection: validatedThinking,
+            signal: controller.signal,
+          },
+          (chunk) => {
+            if (chunk.textDelta) accText += chunk.textDelta;
+            if (chunk.reasoningSummaryDelta) accReasoning += chunk.reasoningSummaryDelta;
+            if (chunk.usage) lastUsage = chunk.usage;
+
+            const snapshotMsg: ChatMessage = {
+              ...assistantPlaceholder,
+              rawMarkdown: accText,
+              reasoningSummary: accReasoning || undefined,
+              usageMetadata: lastUsage,
+              updatedAt: nowIso(),
+            };
+            setActiveMessages((prev) =>
+              prev.map((m) => (m.id === assistantMsgId ? snapshotMsg : m)),
+            );
+
+            // Periodically checkpoint streamed progress to IndexedDB/SQLite so sudden crashes never lose text
+            if (Date.now() - lastFlushTs > 1500) {
+              lastFlushTs = Date.now();
+              storage.saveMessage(snapshotMsg).catch(() => {});
+            }
+          },
+        );
+
+        const completedMsg: ChatMessage = {
+          ...assistantPlaceholder,
+          rawMarkdown: result.fullText || accText,
+          reasoningSummary: (result.reasoningSummary || accReasoning) || undefined,
+          usageMetadata: result.usage ?? lastUsage,
+          apiParameterSnapshot: result.thinkingApiFragment ?? undefined,
+          status: 'complete',
+          updatedAt: nowIso(),
+        };
+
+        await storage.saveMessage(completedMsg);
+        const finalMessages = [...historyBeforeAssistant, completedMsg];
+        setActiveMessages(finalMessages);
+
+        const updatedConv: Conversation = {
+          ...conv,
+          activeProviderId,
+          activeAccountId: account.id,
+          activeModelId: modelDef.modelId,
+          activeThinkingSelection: validatedThinking,
+          messageCount: finalMessages.length,
+          lastMessagePreview: completedMsg.rawMarkdown.replace(/\s+/g, ' ').slice(0, 140),
+          updatedAt: nowIso(),
+        };
+        await storage.saveConversation(updatedConv);
+        setActiveConversation(updatedConv);
+        await refreshConversationList();
+      } catch (err) {
+        const isAbort =
+          controller.signal.aborted ||
+          (err instanceof ProviderError && err.code === 'aborted');
+
+        const errMsg = err instanceof Error ? err.message : String(err);
+        const guidance = err instanceof ProviderError ? err.guidance : undefined;
+
+        const failedOrInterrupted: ChatMessage = {
+          ...assistantPlaceholder,
+          rawMarkdown: accText,
+          reasoningSummary: accReasoning || undefined,
+          usageMetadata: lastUsage,
+          status: isAbort ? 'interrupted' : 'error',
+          errorDetails: isAbort
+            ? 'Generation stopped by user. Partial response preserved.'
+            : `${errMsg}${guidance ? `\n${guidance}` : ''}`,
+          updatedAt: nowIso(),
+        };
+
+        await storage.saveMessage(failedOrInterrupted);
+        const finalMessages = [...historyBeforeAssistant, failedOrInterrupted];
+        setActiveMessages(finalMessages);
+
+        const updatedConv: Conversation = {
+          ...conv,
+          messageCount: finalMessages.length,
+          updatedAt: nowIso(),
+        };
+        await storage.saveConversation(updatedConv);
+        setActiveConversation(updatedConv);
+        await refreshConversationList();
+
+        if (!isAbort) {
+          // Reflect credential/rate-limit health on the account profile
+          if (err instanceof ProviderError && (err.code === 'invalid_key' || err.code === 'rate_limit')) {
+            await storage.saveAccount({
+              ...account,
+              lastHealthStatus: err.code === 'invalid_key' ? 'invalid' : 'rate_limited',
+              lastHealthMessage: err.message,
+              lastValidatedAt: nowIso(),
+              updatedAt: nowIso(),
+            });
+            setAccounts(await storage.listAccounts());
+          }
+          pushToast({
+            kind: 'error',
+            title: err instanceof ProviderError ? err.code.replace('_', ' ') : 'Request Failed',
+            detail: errMsg,
+          });
+        }
+      } finally {
+        setIsStreaming(false);
+        abortRef.current = null;
+      }
+    },
+    [
+      accounts,
+      activeAccountId,
+      activeProviderId,
+      activeModelId,
+      activeThinkingSelection,
+      vault,
+      vaultStatus,
+      getModelById,
+      storage,
+      preferences.defaultSystemPrompt,
+      refreshConversationList,
+      pushToast,
+    ],
+  );
+
+  const sendMessage = useCallback(
+    async (promptText: string) => {
+      const cleaned = promptText.trim();
+      if (!cleaned || isStreaming) return;
+
+      const now = nowIso();
+      let conv = activeConversation;
+      let currentMsgs = activeMessages;
+
+      if (!conv) {
+        const autoTitle =
+          cleaned
+            .replace(/\s+/g, ' ')
+            .replace(/[#*_`]/g, '')
+            .slice(0, 58) || 'New Conversation';
+        conv = {
+          id: createId('conv'),
+          title: autoTitle,
+          systemPrompt: preferences.defaultSystemPrompt,
+          activeProviderId,
+          activeAccountId,
+          activeModelId,
+          activeThinkingSelection,
+          messageCount: 0,
+          lastMessagePreview: cleaned.slice(0, 140),
+          createdAt: now,
+          updatedAt: now,
+        };
+        await storage.saveConversation(conv);
+        setActiveConversation(conv);
+        currentMsgs = [];
+      }
+
+      const nextSeq =
+        currentMsgs.length > 0 ? Math.max(...currentMsgs.map((m) => m.sequenceIndex)) + 1 : 0;
+
+      const userMsg: ChatMessage = {
+        id: createId('msg'),
+        conversationId: conv.id,
+        sequenceIndex: nextSeq,
+        role: 'user',
+        rawMarkdown: cleaned,
+        status: 'complete',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await storage.saveMessage(userMsg);
+      const updatedMsgs = [...currentMsgs, userMsg];
+      setActiveMessages(updatedMsgs);
+
+      const updatedConv: Conversation = {
+        ...conv,
+        messageCount: updatedMsgs.length,
+        lastMessagePreview: cleaned.slice(0, 140),
+        updatedAt: now,
+      };
+      await storage.saveConversation(updatedConv);
+      setActiveConversation(updatedConv);
+      await refreshConversationList();
+
+      await runAssistantTurn(updatedConv, updatedMsgs);
+    },
+    [
+      isStreaming,
+      activeConversation,
+      activeMessages,
+      preferences.defaultSystemPrompt,
+      activeProviderId,
+      activeAccountId,
+      activeModelId,
+      activeThinkingSelection,
+      storage,
+      refreshConversationList,
+      runAssistantTurn,
+    ],
+  );
+
+  const stopGeneration = useCallback(() => {
+    abortRef.current?.abort();
+  }, []);
+
+  const regenerateAssistantMessage = useCallback(
+    async (assistantMessageId: string) => {
+      if (!activeConversation || isStreaming) return;
+      const idx = activeMessages.findIndex((m) => m.id === assistantMessageId);
+      if (idx === -1) return;
+      const target = activeMessages[idx];
+      const priorMsgs = activeMessages.slice(0, idx);
+      await storage.deleteMessagesAfter(activeConversation.id, target.sequenceIndex - 1);
+      setActiveMessages(priorMsgs);
+      await runAssistantTurn(activeConversation, priorMsgs);
+    },
+    [activeConversation, isStreaming, activeMessages, storage, runAssistantTurn],
+  );
+
+  const editAndResendUserMessage = useCallback(
+    async (userMessageId: string, newText: string) => {
+      if (!activeConversation || isStreaming || !newText.trim()) return;
+      const idx = activeMessages.findIndex((m) => m.id === userMessageId);
+      if (idx === -1) return;
+      const target = activeMessages[idx];
+      await storage.deleteMessagesAfter(activeConversation.id, target.sequenceIndex);
+      const updatedUserMsg: ChatMessage = {
+        ...target,
+        rawMarkdown: newText.trim(),
+        updatedAt: nowIso(),
+      };
+      await storage.saveMessage(updatedUserMsg);
+      const nextMsgs = [...activeMessages.slice(0, idx), updatedUserMsg];
+      setActiveMessages(nextMsgs);
+      await runAssistantTurn(activeConversation, nextMsgs);
+    },
+    [activeConversation, isStreaming, activeMessages, storage, runAssistantTurn],
+  );
+
+  const deleteSingleMessage = useCallback(
+    async (messageId: string) => {
+      if (!activeConversation || isStreaming) return;
+      await storage.deleteMessage(activeConversation.id, messageId);
+      const nextMsgs = activeMessages.filter((m) => m.id !== messageId);
+      setActiveMessages(nextMsgs);
+      const updatedConv: Conversation = {
+        ...activeConversation,
+        messageCount: nextMsgs.length,
+        updatedAt: nowIso(),
+      };
+      await storage.saveConversation(updatedConv);
+      setActiveConversation(updatedConv);
+      await refreshConversationList();
+    },
+    [activeConversation, isStreaming, storage, activeMessages, refreshConversationList],
+  );
+
+  const generateAiContextSummary = useCallback(async () => {
+    if (!activeConversation || activeMessages.length < 4) return;
+    const account = accounts.find((a) => a.id === activeAccountId);
+    if (!account) {
+      pushToast({ kind: 'warning', title: 'Select a configured API key first' });
+      return;
+    }
+    const rawKey = await vault.getSecret(account.credentialRef);
+    if (!rawKey) return;
+    const modelDef = getModelById(activeProviderId, activeModelId);
+    if (!modelDef) return;
+
+    const keepRecent = 4;
+    const toSummarize = activeMessages.slice(0, -keepRecent);
+    if (toSummarize.length === 0) return;
+
+    const transcript = toSummarize
+      .map((m) => `${m.role.toUpperCase()}: ${m.rawMarkdown.slice(0, 2000)}`)
+      .join('\n\n');
+
+    const adapter = getProviderAdapter(activeProviderId);
+    const res = await adapter.streamChat(
+      {
+        apiKey: rawKey,
+        baseUrl: account.customBaseUrl,
+        model: modelDef,
+        messages: [
+          {
+            role: 'user',
+            content: `Produce a dense, factual context summary preserving key decisions, technical details, code symbols, and open questions from this earlier part of the conversation:\n\n${transcript}`,
+          },
+        ],
+        systemPrompt: 'Summarize accurately for continuation context. Do not drop technical details.',
+        thinkingCapability: { kind: 'unsupported', reason: 'Summary helper' },
+        maxOutputTokens: 1500,
+      },
+      () => {},
+    );
+
+    const lastSummarizedSeq = toSummarize[toSummarize.length - 1].sequenceIndex;
+    await updateContextStrategy({
+      mode: 'summary_checkpoint',
+      summaryText: res.fullText,
+      summarizedUpToSequence: lastSummarizedSeq,
+      updatedAt: nowIso(),
+    });
+    pushToast({
+      kind: 'success',
+      title: 'Non-Destructive Context Summary Ready',
+      detail: `Earlier ${toSummarize.length} messages summarized for API calls; 100% of original messages remain preserved locally and in EPUBs.`,
+    });
+  }, [
+    activeConversation,
+    activeMessages,
+    accounts,
+    activeAccountId,
+    vault,
+    getModelById,
+    activeProviderId,
+    activeModelId,
+    updateContextStrategy,
+    pushToast,
+  ]);
+
+  // EPUB Library & Edition Operations
+  const openEpubCustomizer = useCallback((conversationId: string) => {
+    setEpubModalConversationId(conversationId);
+  }, []);
+
+  const closeEpubCustomizer = useCallback(() => {
+    setEpubModalConversationId(null);
+  }, []);
+
+  const createEpubEdition = useCallback(
+    async (
+      conversationId: string,
+      settings: EpubExportSettings,
+    ): Promise<GeneratedEpubArtifact> => {
+      // ALWAYS load complete persisted conversation + messages from storage (never rely on partial UI state)
+      const [conv, allMsgs] = await Promise.all([
+        storage.getConversation(conversationId),
+        storage.getMessages(conversationId),
+      ]);
+      if (!conv) {
+        throw new Error('Source conversation not found in storage.');
+      }
+      if (allMsgs.length === 0) {
+        throw new Error('Cannot create an EPUB from an empty conversation.');
+      }
+
+      const artifact = await generateValidatedEpub(conv, allMsgs, settings);
+      await storage.saveEdition(artifact.edition, artifact.epubBytes);
+      setEditions(await storage.listEditions());
+      await refreshStorageStats();
+
+      pushToast({
+        kind: 'success',
+        title: `Created EPUB "${artifact.edition.bookTitle}" (${artifact.edition.editionName})`,
+        detail: `Validated EPUB 3 (${artifact.edition.messageCountSnapshot} messages, ${artifact.edition.chapterCount} chapter${artifact.edition.chapterCount === 1 ? '' : 's'}).`,
+      });
+      return artifact;
+    },
+    [storage, refreshStorageStats, pushToast],
+  );
+
+  const renameEdition = useCallback(
+    async (editionId: string, editionName: string, bookTitle: string) => {
+      const existing = await storage.getEdition(editionId);
+      if (!existing) return;
+      const updated: EpubEdition = {
+        ...existing,
+        editionName: editionName.trim() || existing.editionName,
+        bookTitle: bookTitle.trim() || existing.bookTitle,
+      };
+      await storage.updateEditionMetadata(updated);
+      setEditions(await storage.listEditions());
+      pushToast({ kind: 'success', title: 'Edition metadata updated' });
+    },
+    [storage, pushToast],
+  );
+
+  const deleteEdition = useCallback(
+    async (editionId: string) => {
+      await storage.deleteEdition(editionId);
+      setEditions(await storage.listEditions());
+      await refreshStorageStats();
+      pushToast({ kind: 'info', title: 'EPUB edition deleted' });
+    },
+    [storage, refreshStorageStats, pushToast],
+  );
+
+  const getEditionBytes = useCallback(
+    async (edition: EpubEdition) => storage.getEditionBinary(edition.binaryStorageKey),
+    [storage],
+  );
+
+  const deliverEdition = useCallback(
+    async (
+      editionId: string,
+      action: 'download' | 'send_to_kindle' | 'open_with_ereader' | 'share_epub',
+    ): Promise<DeliveryResult> => {
+      const edition = await storage.getEdition(editionId);
+      if (!edition) {
+        throw new Error('EPUB edition not found.');
+      }
+      const bytes = await storage.getEditionBinary(edition.binaryStorageKey);
+      if (!bytes) {
+        throw new Error('EPUB binary file missing from storage.');
+      }
+
+      let res: DeliveryResult;
+      if (action === 'download') {
+        res = await delivery.downloadOrSaveToDevice(edition, bytes);
+      } else if (action === 'send_to_kindle') {
+        res = await delivery.sendToKindle(edition, bytes);
+      } else if (action === 'open_with_ereader') {
+        res = await delivery.openWithEreader(edition, bytes);
+      } else {
+        res = await delivery.shareEpub(edition, bytes);
+      }
+
+      pushToast({
+        kind: res.success ? 'success' : 'warning',
+        title: res.targetApp || 'EPUB Delivery',
+        detail: res.message,
+      });
+      return res;
+    },
+    [storage, delivery, pushToast],
+  );
+
+  const value: AppContextValue = {
+    isReady,
+    isAndroidNative,
+    activeNav,
+    setActiveNav,
+    preferences,
+    updatePreferences,
+    resolvedTheme,
+    vaultStatus,
+    storageStats,
+    refreshStorageStats,
+    enableVaultPassphrase,
+    unlockVaultPassphrase,
+    lockVault,
+    disableVaultPassphrase,
+    accounts,
+    addAccount,
+    updateAccount,
+    deleteAccount,
+    testAndDiscoverForAccount,
+    models,
+    getModelsForProvider,
+    getModelById,
+    addManualModel,
+    saveModelCapabilityOverride,
+    deleteCustomModel,
+    activeProviderId,
+    activeAccountId,
+    activeModelId,
+    activeModel,
+    activeThinkingCapability,
+    activeThinkingSelection,
+    thinkingAdjustmentNotice,
+    selectProvider,
+    selectAccount,
+    selectModel,
+    selectThinking,
+    conversations,
+    totalConversationCount,
+    activeConversation,
+    activeMessages,
+    searchConversations,
+    startNewChat,
+    openConversation,
+    renameConversation,
+    setConversationTag,
+    deleteConversation,
+    isStreaming,
+    contextAssessment,
+    sendMessage,
+    stopGeneration,
+    regenerateAssistantMessage,
+    editAndResendUserMessage,
+    deleteSingleMessage,
+    updateContextStrategy,
+    generateAiContextSummary,
+    editions,
+    epubModalConversationId,
+    openEpubCustomizer,
+    closeEpubCustomizer,
+    createEpubEdition,
+    renameEdition,
+    deleteEdition,
+    deliverEdition,
+    getEditionBytes,
+    toasts,
+    pushToast,
+    dismissToast,
+    reloadAllData,
+  };
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+};
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) {
+    throw new Error('useApp must be used within AppProvider');
+  }
+  return ctx;
+}

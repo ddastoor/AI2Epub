@@ -1,0 +1,280 @@
+import { test, expect } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { installMockProviderRoutes } from './mock-providers';
+
+const EPUBCHECK_BIN =
+  process.env.EPUBCHECK_BIN || path.join(os.homedir(), '.local', 'bin', 'epubcheck');
+
+function assertValidEpubWithEpubCheck(filePath: string) {
+  const bin = fs.existsSync(EPUBCHECK_BIN) ? EPUBCHECK_BIN : 'epubcheck';
+  const out = execFileSync(bin, [filePath], { encoding: 'utf8', timeout: 30000 });
+  expect(out).not.toMatch(/\bERROR\(/);
+  expect(out).not.toMatch(/\bFATAL\(/);
+}
+
+test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', () => {
+  test('covers all 22 core workflows: multi-key accounts, dynamic per-model thinking payloads, mid-chat model switching, persistence across restart, search/rename, multi-edition EPUB validation, Send to Kindle, themes & error recovery', async ({
+    page,
+    context,
+  }) => {
+    const failedAssetUrls: string[] = [];
+    page.on('response', (resp) => {
+      if (resp.url().startsWith('http://127.0.0.1') && resp.status() >= 400) {
+        failedAssetUrls.push(`${resp.status()} ${resp.url()}`);
+      }
+    });
+
+    const mocks = await installMockProviderRoutes(page);
+
+    // 1. Launch app under /AI2Epub/ GitHub Pages subpath & verify zero broken asset paths
+    await page.goto('./');
+    await expect(page.getByTestId('sidebar-version')).toContainText('AI-to-EPUB v');
+    expect(failedAssetUrls, `Broken subpath asset requests: ${failedAssetUrls.join(', ')}`).toEqual([]);
+
+    // 2. Verify Settings/About displays matching unified version and test Light/Dark theme switch
+    await page.getByTestId('nav-settings').click();
+    await expect(page.getByTestId('about-display-version')).toContainText('AI-to-EPUB v');
+    await page.getByTestId('settings-theme-dark').click();
+    await expect(page.locator('html')).toHaveClass(/dark/);
+    await page.getByTestId('settings-theme-light').click();
+    await expect(page.locator('html')).not.toHaveClass(/dark/);
+
+    // 3. Configure multiple API keys for same provider + multiple providers + test discovery
+    await page.getByTestId('nav-accounts').click();
+
+    const addKey = async (provider: string, label: string, key: string) => {
+      await page.getByTestId('account-provider-select').selectOption(provider);
+      await page.getByTestId('account-label-input').fill(label);
+      await page.getByTestId('account-apikey-input').fill(key);
+      await page.getByTestId('account-save-btn').click();
+      await expect(page.getByTestId(`provider-accounts-${provider}`)).toContainText(label);
+    };
+
+    await addKey('gemini', 'Gemini Key 1 (Personal)', 'AIza-mock-key-1');
+    await addKey('gemini', 'Gemini Key 2 (Backup)', 'AIza-mock-key-2');
+    await addKey('claude', 'Claude Work Key', 'sk-ant-mock-work-key');
+    await addKey('openai', 'OpenAI Main Key', 'sk-openai-mock-main');
+    await addKey('openrouter', 'OpenRouter Key 1', 'sk-or-mock-key');
+
+    // Test & discover on Gemini Key 1
+    const firstTestBtn = page.locator('[data-testid^="test-account-"]').first();
+    await firstTestBtn.click();
+    await expect(page.getByTestId('provider-accounts-gemini')).toContainText('Valid');
+
+    // 4. Start New Chat & verify dynamic per-model thinking options + exact API parameter mapping
+    await page.getByTestId('nav-new-chat').click();
+    await page.getByTestId('model-selector-trigger').click();
+    await expect(page.getByTestId('model-selector-panel')).toBeVisible();
+
+    // Select Gemini 3 Flash -> should display Minimal, Low, Medium, High
+    await page.getByTestId('select-provider-gemini').click();
+    await page.getByTestId('selector-model-dropdown').selectOption('gemini-3-flash-preview');
+    await expect(page.getByTestId('thinking-option-minimal')).toBeVisible();
+    await expect(page.getByTestId('thinking-option-high')).toBeVisible();
+    await page.getByTestId('thinking-option-minimal').click();
+
+    // Verify Gemini 2.5 Pro replaces options -> Off (0) MUST NOT be shown, Dynamic & budgets ARE shown
+    await page.getByTestId('selector-model-dropdown').selectOption('gemini-2.5-pro');
+    await expect(page.getByTestId('thinking-budget-off')).toHaveCount(0);
+    await expect(page.getByTestId('thinking-budget-auto')).toBeVisible();
+    await expect(page.getByTestId('thinking-budget-8192')).toBeVisible();
+
+    // Switch back to Gemini 3 Flash -> previous valid preference ("Minimal") MUST be restored!
+    await page.getByTestId('selector-model-dropdown').selectOption('gemini-3-flash-preview');
+    await expect(page.getByTestId('active-thinking-label')).toHaveText('Minimal');
+
+    // Close selector and send Turn 1 (Gemini 3 Flash + Minimal)
+    await page.getByTestId('model-selector-done').click();
+    await page.getByTestId('chat-composer-input').fill('Explain Raft consensus and include a table and code.');
+    await page.getByTestId('chat-send-btn').click();
+
+    await expect(page.getByTestId('chat-message-assistant').first()).toContainText('Gemini Response');
+    // Assert exact Gemini thinkingConfig payload sent over the wire
+    const geminiChatCall = mocks.calls.find(
+      (c) => c.provider === 'gemini' && c.method === 'POST',
+    );
+    expect(geminiChatCall?.body?.generationConfig).toEqual({
+      thinkingConfig: { thinkingLevel: 'MINIMAL', includeThoughts: true },
+    });
+
+    // 5. Switch to unsupported model (Gemini 2.0 Flash) -> verify UI clearly shows non-configurable and NO thinkingConfig sent
+    await page.getByTestId('model-selector-trigger').click();
+    await page.getByTestId('selector-model-dropdown').selectOption('gemini-2.0-flash');
+    await expect(page.getByTestId('thinking-unsupported-panel-notice')).toContainText(
+      'Thinking effort not configurable for this model.',
+    );
+    await page.getByTestId('model-selector-done').click();
+    await expect(page.getByTestId('thinking-unsupported-badge')).toContainText(
+      'Thinking effort not configurable for this model.',
+    );
+    await page.getByTestId('chat-composer-input').fill('Quick follow-up with non-thinking model.');
+    await page.getByTestId('chat-send-btn').click();
+    await expect(page.getByTestId('chat-message-assistant')).toHaveCount(2);
+
+    const geminiPostCalls = mocks.calls.filter(
+      (c) => c.provider === 'gemini' && c.method === 'POST',
+    );
+    expect(geminiPostCalls[1]?.body?.generationConfig).toBeUndefined();
+
+    // 6. Switch mid-conversation to Claude Opus 4.6 (Adaptive Max) -> history MUST remain intact!
+    await page.getByTestId('model-selector-trigger').click();
+    await page.getByTestId('select-provider-claude').click();
+    await page.getByTestId('selector-model-dropdown').selectOption('claude-opus-4-6');
+    await expect(page.getByTestId('thinking-adaptive-max')).toBeVisible();
+    await page.getByTestId('thinking-adaptive-max').click();
+
+    // Verify Claude Sonnet 4.6 does NOT show "max"
+    await page.getByTestId('selector-model-dropdown').selectOption('claude-sonnet-4-6');
+    await expect(page.getByTestId('thinking-adaptive-max')).toHaveCount(0);
+
+    // Switch back to Claude Opus 4.6 -> restores "Max"
+    await page.getByTestId('selector-model-dropdown').selectOption('claude-opus-4-6');
+    await expect(page.getByTestId('active-thinking-label')).toContainText('Max');
+    await page.getByTestId('model-selector-done').click();
+
+    await page.getByTestId('chat-composer-input').fill('Claude, critique the Raft explanation above.');
+    await page.getByTestId('chat-send-btn').click();
+    await expect(page.getByTestId('chat-message-assistant')).toHaveCount(3);
+    await expect(page.getByTestId('chat-message-assistant').nth(2)).toContainText(
+      'Claude Continuation',
+    );
+
+    const claudePostCall = mocks.calls.find(
+      (c) => c.provider === 'claude' && c.method === 'POST',
+    );
+    expect(claudePostCall?.body?.thinking).toEqual({ type: 'adaptive' });
+    expect(claudePostCall?.body?.output_config).toEqual({ effort: 'max' });
+
+    // Verify Turn 1 retained its original immutable thinking metadata ("Minimal") after switching models!
+    await expect(
+      page.getByTestId('chat-message-assistant').first().getByTestId('message-thinking-meta'),
+    ).toContainText('Minimal');
+
+    // 7. Test Error Handling & Recovery (simulate HTTP 429 rate limit on OpenAI, then recover via Retry)
+    await page.getByTestId('model-selector-trigger').click();
+    await page.getByTestId('select-provider-openai').click();
+    await page.getByTestId('selector-model-dropdown').selectOption('gpt-5');
+    await page.getByTestId('thinking-option-high').click();
+    await page.getByTestId('model-selector-done').click();
+
+    mocks.setForceError({
+      provider: 'openai',
+      status: 429,
+      message: 'Simulated rate limit exceeded',
+    });
+    await page.getByTestId('chat-composer-input').fill('OpenAI, add final math critique.');
+    await page.getByTestId('chat-send-btn').click();
+    await expect(page.getByTestId('message-error-banner')).toContainText('rate limit');
+
+    // Recover by clearing error & clicking Retry
+    mocks.setForceError(null);
+    await page
+      .getByTestId('chat-message-assistant')
+      .last()
+      .getByTestId('retry-regenerate-btn')
+      .click();
+    await expect(page.getByTestId('chat-message-assistant').last()).toContainText('OpenAI Critique');
+
+    const openaiPostCalls = mocks.calls.filter(
+      (c) => c.provider === 'openai' && c.method === 'POST',
+    );
+    expect(openaiPostCalls[openaiPostCalls.length - 1]?.body?.reasoning).toEqual({
+      effort: 'high',
+      summary: 'auto',
+    });
+
+    // 8. Rename conversation & verify full persistence across browser reload / fresh page reopen
+    await page.getByTestId('inline-rename-btn').click();
+    await page.getByTestId('inline-rename-input').fill('Consensus & Critique Masterclass');
+    await page.getByTestId('inline-rename-save').click();
+    await expect(page.getByTestId('active-conv-title')).toHaveText('Consensus & Critique Masterclass');
+
+    // Simulate closing and reopening the browser tab (fresh page in persistent browser context)
+    const freshPage = await context.newPage();
+    await installMockProviderRoutes(freshPage);
+    await freshPage.goto('./');
+
+    // Search in Conversations Archive
+    await freshPage.getByTestId('nav-conversations').click();
+    await freshPage.getByTestId('archive-search-input').fill('OpenAI Critique');
+    await expect(freshPage.getByTestId('archive-conversation-list')).toContainText(
+      'Consensus & Critique Masterclass',
+    );
+
+    // Reopen saved conversation and verify all 8 messages (4 user + 4 assistant) survived restart
+    await freshPage.getByText('Consensus & Critique Masterclass').first().click();
+    await expect(freshPage.getByTestId('chat-message-user')).toHaveCount(4);
+    await expect(freshPage.getByTestId('chat-message-assistant')).toHaveCount(4);
+
+    // 9. Generate EPUB Edition 1 ("Original Discussion", 8 messages) and validate downloaded file with EPUBCheck!
+    await freshPage.getByTestId('export-epub-btn').click();
+    await expect(freshPage.getByTestId('epub-customizer-modal')).toBeVisible();
+    await freshPage.getByTestId('epub-book-title-input').fill('Consensus Handbook');
+    await freshPage.getByTestId('epub-edition-name-input').fill('Original Discussion');
+    await freshPage.getByTestId('epub-chapter-mode-qa_chapters').click();
+    await freshPage.getByTestId('epub-generate-submit-btn').click();
+    await expect(freshPage.getByTestId('epub-created-success')).toBeVisible();
+
+    const download1Promise = freshPage.waitForEvent('download');
+    await freshPage.getByTestId('epub-download-btn').click();
+    const download1 = await download1Promise;
+    expect(download1.suggestedFilename()).toMatch(/\.epub$/);
+    const dl1Path = path.join(os.tmpdir(), `e2e-ed1-${Date.now()}.epub`);
+    await download1.saveAs(dl1Path);
+    assertValidEpubWithEpubCheck(dl1Path);
+
+    // Open Library & capture Edition 1 SHA-256 snapshot
+    await freshPage.getByTestId('epub-goto-library-btn').click();
+    await expect(freshPage.getByTestId('epub-library-grid')).toContainText('Original Discussion');
+    const ed1ShaText = await freshPage.getByTestId('epub-card-sha256').first().textContent();
+    expect(ed1ShaText).toContain('SHA-256:');
+
+    // 10. Reopen source conversation, add 2 more messages (now 10 messages), create Edition 2 ("Updated Discussion")
+    await freshPage.locator('[data-testid^="library-open-source-"]').first().click();
+    await freshPage.getByTestId('chat-composer-input').fill('Add a concluding chapter on Kobo and Kindle e-ink typography.');
+    await freshPage.getByTestId('chat-send-btn').click();
+    await expect(freshPage.getByTestId('chat-message-assistant')).toHaveCount(5);
+
+    await freshPage.getByTestId('export-epub-btn').click();
+    await freshPage.getByTestId('epub-book-title-input').fill('Consensus Handbook');
+    await freshPage.getByTestId('epub-edition-name-input').fill('Updated Discussion');
+    await freshPage.getByTestId('epub-chapter-mode-auto_logical').click();
+    await freshPage.getByTestId('epub-generate-submit-btn').click();
+    await expect(freshPage.getByTestId('epub-created-success')).toBeVisible();
+
+    const download2Promise = freshPage.waitForEvent('download');
+    await freshPage.getByTestId('epub-download-btn').click();
+    const download2 = await download2Promise;
+    const dl2Path = path.join(os.tmpdir(), `e2e-ed2-${Date.now()}.epub`);
+    await download2.saveAs(dl2Path);
+    assertValidEpubWithEpubCheck(dl2Path);
+
+    // Verify EPUB Library contains BOTH independent editions and Edition 1 SHA-256 & 8-message count are UNCHANGED!
+    await freshPage.getByTestId('epub-goto-library-btn').click();
+    await expect(freshPage.locator('article[data-testid^="epub-card-"]')).toHaveCount(2);
+    await expect(freshPage.getByTestId('epub-library-grid')).toContainText('Original Discussion');
+    await expect(freshPage.getByTestId('epub-library-grid')).toContainText('8 messages');
+    await expect(freshPage.getByTestId('epub-library-grid')).toContainText('Updated Discussion');
+    await expect(freshPage.getByTestId('epub-library-grid')).toContainText('10 messages');
+    const allShas = await freshPage.getByTestId('epub-card-sha256').allTextContents();
+    expect(allShas).toContain(ed1ShaText);
+    expect(new Set(allShas).size).toBe(2);
+
+    // 11. Verify Send to Kindle triggers download + opens official Amazon Send to Kindle URL
+    const popupPromise = freshPage.waitForEvent('popup').catch(() => null);
+    const kindleDlPromise = freshPage.waitForEvent('download');
+    await freshPage.locator('[data-testid^="library-kindle-"]').first().click();
+    const kindleDl = await kindleDlPromise;
+    expect(kindleDl.suggestedFilename()).toMatch(/\.epub$/);
+    const popup = await popupPromise;
+    if (popup) {
+      expect(popup.url()).toContain('amazon.com/sendtokindle');
+      await popup.close();
+    }
+
+    await freshPage.close();
+  });
+});
