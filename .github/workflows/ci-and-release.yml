@@ -36,8 +36,7 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y calibre unzip
           mkdir -p "$HOME/.local/bin" "$HOME/.local/epubcheck"
-          EPUBCHECK_URL="$(curl -fsSL https://api.github.com/repos/w3c/epubcheck/releases/latest | python3 -c 'import json,sys; print(next(a["browser_download_url"] for a in json.load(sys.stdin)["assets"] if a["name"].endswith(".zip")))')"
-          curl -fsSL "$EPUBCHECK_URL" -o /tmp/epubcheck.zip
+          curl -fsSL "https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip" -o /tmp/epubcheck.zip
           unzip -q /tmp/epubcheck.zip -d /tmp/epubcheck_extract
           INNER="$(find /tmp/epubcheck_extract -mindepth 1 -maxdepth 1 -type d | head -n 1)"
           rm -rf "$HOME/.local/epubcheck"
@@ -149,7 +148,7 @@ jobs:
   deploy-pages:
     name: Deploy Static Web App to GitHub Pages
     needs: [test-and-build-web, build-android]
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -160,7 +159,7 @@ jobs:
 
   publish-release:
     name: Publish Unified GitHub Release with Matching APK
-    needs: [build-android, deploy-pages]
+    needs: [test-and-build-web, build-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
