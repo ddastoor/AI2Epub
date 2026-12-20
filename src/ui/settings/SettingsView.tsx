@@ -8,6 +8,7 @@ import {
   Moon,
   Shield,
   Sun,
+  Type,
   Upload,
 } from 'lucide-react';
 import {
@@ -123,17 +124,87 @@ export const SettingsView: React.FC = () => {
       <div className="max-w-3xl mx-auto space-y-6">
         <div>
           <h1 className="text-xl font-bold tracking-tight">Settings &amp; About</h1>
-          <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-            Personal defaults, appearance, local storage diagnostics, and cross-platform backup/restore.
+          <p className="text-sm text-[var(--text-secondary)] mt-0.5">
+            Display text size, defaults, appearance, local storage diagnostics, and cross-platform backup/restore.
           </p>
         </div>
 
+        <section
+          data-testid="settings-font-section"
+          className="rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-5 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Type className="w-4 h-4 text-indigo-500" />
+              <h2 className="text-base font-semibold">Display &amp; App Text Size</h2>
+            </div>
+            <span
+              data-testid="ui-font-scale-value"
+              className="text-xs font-mono font-semibold px-2 py-1 rounded-lg bg-indigo-500/12 text-indigo-700 dark:text-indigo-300"
+            >
+              {Math.round((preferences.uiFontScale || 1) * 100)}%
+            </span>
+          </div>
+          <p className="text-sm text-[var(--text-secondary)]">
+            Text automatically scales to your phone or screen width. Adjust this multiplier anytime
+            to make the entire app interface smaller or larger.
+          </p>
+
+          <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+            {[
+              { label: 'Compact', scale: 0.9 },
+              { label: 'Default', scale: 1.0 },
+              { label: 'Large', scale: 1.15 },
+              { label: 'XL', scale: 1.3 },
+              { label: 'Huge', scale: 1.45 },
+            ].map((preset) => {
+              const active = Math.abs((preferences.uiFontScale || 1) - preset.scale) < 0.025;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  data-testid={`ui-font-preset-${preset.label.toLowerCase()}`}
+                  onClick={() => updatePreferences({ uiFontScale: preset.scale })}
+                  className={`px-2.5 py-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-[var(--surface-elevated)] border-[var(--border-subtle)] hover:border-indigo-400'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-3 pt-1">
+            <span className="text-xs font-semibold text-[var(--text-secondary)]">A</span>
+            <input
+              type="range"
+              min={0.85}
+              max={1.5}
+              step={0.05}
+              aria-label="App text size multiplier"
+              data-testid="ui-font-slider"
+              value={preferences.uiFontScale || 1.0}
+              onChange={(e) => updatePreferences({ uiFontScale: Number(e.target.value) })}
+              className="flex-1 accent-indigo-600 cursor-pointer"
+            />
+            <span className="text-lg font-bold text-[var(--text-primary)]">A</span>
+          </div>
+
+          <div className="p-3.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-sm leading-relaxed">
+            <strong>Live Preview:</strong> Multi-model AI chats and navigation controls resize
+            instantly across your phone and desktop browser.
+          </div>
+        </section>
+
         <section className="rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-5 space-y-4">
-          <h2 className="text-sm font-semibold">Appearance &amp; Chat Defaults</h2>
+          <h2 className="text-base font-semibold">Appearance &amp; Chat Defaults</h2>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium mb-1.5">Theme</label>
+              <label className="block text-sm font-medium mb-1.5">Theme</label>
               <div className="grid grid-cols-3 gap-1.5">
                 {(['system', 'light', 'dark'] as AppPreferences['theme'][]).map((mode) => (
                   <button
@@ -141,14 +212,14 @@ export const SettingsView: React.FC = () => {
                     type="button"
                     data-testid={`settings-theme-${mode}`}
                     onClick={() => updatePreferences({ theme: mode })}
-                    className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-medium capitalize cursor-pointer ${
+                    className={`flex items-center justify-center gap-1.5 px-2.5 py-2.5 rounded-xl border text-sm font-medium capitalize cursor-pointer ${
                       preferences.theme === mode
                         ? 'bg-indigo-600 text-white border-indigo-600'
                         : 'bg-[var(--surface-elevated)] border-[var(--border-subtle)]'
                     }`}
                   >
-                    {mode === 'light' && <Sun className="w-3.5 h-3.5" />}
-                    {mode === 'dark' && <Moon className="w-3.5 h-3.5" />}
+                    {mode === 'light' && <Sun className="w-4 h-4" />}
+                    {mode === 'dark' && <Moon className="w-4 h-4" />}
                     <span>{mode}</span>
                   </button>
                 ))}
@@ -156,13 +227,13 @@ export const SettingsView: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-medium mb-1.5">Default AI Provider</label>
+              <label className="block text-sm font-medium mb-1.5">Default AI Provider</label>
               <select
                 value={preferences.defaultProviderId}
                 onChange={(e) =>
                   updatePreferences({ defaultProviderId: e.target.value as ProviderId })
                 }
-                className="w-full px-3 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs"
+                className="w-full px-3 py-2.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-sm"
               >
                 {PROVIDER_LIST.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -173,22 +244,22 @@ export const SettingsView: React.FC = () => {
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-xs font-medium mb-1">Default EPUB Author Name</label>
+              <label className="block text-sm font-medium mb-1">Default EPUB Author Name</label>
               <input
                 type="text"
                 value={preferences.defaultAuthorName}
                 onChange={(e) => updatePreferences({ defaultAuthorName: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs"
+                className="w-full px-3 py-2.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-sm"
               />
             </div>
 
             <div className="sm:col-span-2">
-              <label className="block text-xs font-medium mb-1">Default System Instruction</label>
+              <label className="block text-sm font-medium mb-1">Default System Instruction</label>
               <textarea
                 rows={3}
                 value={preferences.defaultSystemPrompt}
                 onChange={(e) => updatePreferences({ defaultSystemPrompt: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs"
+                className="w-full px-3 py-2.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-sm"
               />
             </div>
           </div>
@@ -283,19 +354,19 @@ export const SettingsView: React.FC = () => {
           {storageStats && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
               <div className="p-3 rounded-xl bg-[var(--surface-elevated)]">
-                <div className="text-[11px] text-[var(--text-secondary)]">Platform</div>
+                <div className="text-xs text-[var(--text-secondary)]">Platform</div>
                 <div className="font-semibold mt-0.5 capitalize">{storageStats.platform}</div>
               </div>
               <div className="p-3 rounded-xl bg-[var(--surface-elevated)]">
-                <div className="text-[11px] text-[var(--text-secondary)]">Conversations</div>
+                <div className="text-xs text-[var(--text-secondary)]">Conversations</div>
                 <div className="font-semibold mt-0.5">{storageStats.conversationCount}</div>
               </div>
               <div className="p-3 rounded-xl bg-[var(--surface-elevated)]">
-                <div className="text-[11px] text-[var(--text-secondary)]">Messages</div>
+                <div className="text-xs text-[var(--text-secondary)]">Messages</div>
                 <div className="font-semibold mt-0.5">{storageStats.messageCount}</div>
               </div>
               <div className="p-3 rounded-xl bg-[var(--surface-elevated)]">
-                <div className="text-[11px] text-[var(--text-secondary)]">EPUB Editions</div>
+                <div className="text-xs text-[var(--text-secondary)]">EPUB Editions</div>
                 <div className="font-semibold mt-0.5">{storageStats.editionCount}</div>
               </div>
             </div>

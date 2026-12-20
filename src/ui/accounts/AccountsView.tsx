@@ -394,7 +394,7 @@ export const AccountsView: React.FC = () => {
                 <div className="px-4 py-3 bg-[var(--surface-elevated)] border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-semibold">{prov.name}</h3>
-                    <p className="text-[11px] text-[var(--text-secondary)]">{prov.browserCorsNote}</p>
+                    <p className="text-xs text-[var(--text-secondary)]">{prov.browserCorsNote}</p>
                   </div>
                   <span className="text-xs font-medium text-[var(--text-secondary)]">
                     {provAccounts.length} key{provAccounts.length === 1 ? '' : 's'} configured
@@ -417,39 +417,39 @@ export const AccountsView: React.FC = () => {
                           <div className="flex flex-wrap items-center gap-2">
                             <KeyRound className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
                             <span className="text-sm font-semibold">{acc.label}</span>
-                            <code className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--surface-elevated)] border border-[var(--border-subtle)]">
+                            <code className="text-xs px-1.5 py-0.5 rounded bg-[var(--surface-elevated)] border border-[var(--border-subtle)]">
                               {acc.keyPreview}
                             </code>
                             {acc.isDefaultForProvider && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-xs font-semibold">
                                 <Star className="w-2.5 h-2.5 fill-current" />
                                 Default
                               </span>
                             )}
                             {acc.storageMode === 'session_only' && (
-                              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium">
+                              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-medium">
                                 Session Only
                               </span>
                             )}
                             {acc.lastHealthStatus === 'valid' && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-medium">
                                 <CheckCircle2 className="w-2.5 h-2.5" />
                                 Valid
                               </span>
                             )}
                             {acc.lastHealthStatus === 'invalid' && (
-                              <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-medium">
+                              <span className="px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 text-xs font-medium">
                                 Invalid Key
                               </span>
                             )}
                             {acc.lastHealthStatus === 'rate_limited' && (
-                              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium">
+                              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-medium">
                                 Rate Limited
                               </span>
                             )}
                           </div>
                           {acc.lastHealthMessage && (
-                            <p className="text-[11px] text-[var(--text-secondary)]">
+                            <p className="text-xs text-[var(--text-secondary)]">
                               {acc.lastHealthMessage}
                             </p>
                           )}

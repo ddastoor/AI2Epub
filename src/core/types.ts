@@ -262,6 +262,8 @@ export interface EpubEdition {
 
 export interface AppPreferences {
   theme: 'system' | 'light' | 'dark';
+  /** User-configurable UI font scale multiplier (0.85 to 1.50, default 1.0) combined with dynamic viewport scaling */
+  uiFontScale: number;
   defaultProviderId: ProviderId;
   defaultAccountByProvider: Partial<Record<ProviderId, string>>;
   defaultModelByProvider: Partial<Record<ProviderId, string>>;

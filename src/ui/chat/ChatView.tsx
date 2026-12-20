@@ -53,7 +53,7 @@ const MessageMarkdownBody: React.FC<{ markdown: string }> = React.memo(({ markdo
   return (
     <div
       ref={containerRef}
-      className="ai2epub-prose text-sm sm:text-[15px]"
+      className="ai2epub-prose text-base"
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );
@@ -93,7 +93,7 @@ const MessageBubble: React.FC<{
             : 'max-w-3xl rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] px-4 sm:px-5 py-4 shadow-xs'
         }`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-[11px] text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-xs text-[var(--text-secondary)]">
           <div className="flex flex-wrap items-center gap-1.5" data-testid="message-metadata-chip">
             {isUser ? (
               <span className="font-semibold text-indigo-700 dark:text-indigo-300">You</span>
@@ -111,20 +111,20 @@ const MessageBubble: React.FC<{
                   </>
                 )}
                 {msg.accountLabelSnapshot && (
-                  <span className="px-1.5 py-0.5 rounded bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-[10px]">
+                  <span className="px-1.5 py-0.5 rounded bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs">
                     {msg.accountLabelSnapshot}
                   </span>
                 )}
                 {msg.thinkingConfigUsed && (
                   <span
                     data-testid="message-thinking-meta"
-                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] ${
+                    className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs ${
                       msg.thinkingConfigUsed.kind === 'unsupported'
                         ? 'bg-[var(--surface-elevated)] text-[var(--text-secondary)]'
                         : 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300'
                     }`}
                   >
-                    <Brain className="w-2.5 h-2.5" />
+                    <Brain className="w-3 h-3" />
                     {formatThinkingSelectionShort(msg.thinkingConfigUsed)}
                   </span>
                 )}
@@ -133,7 +133,7 @@ const MessageBubble: React.FC<{
           </div>
 
           {!isUser && msg.usageMetadata && (
-            <div className="flex items-center gap-2 text-[10px] font-mono text-[var(--text-secondary)]">
+            <div className="flex items-center gap-2 text-xs font-mono text-[var(--text-secondary)]">
               {msg.usageMetadata.inputTokens !== undefined && (
                 <span>in {msg.usageMetadata.inputTokens.toLocaleString()}</span>
               )}
@@ -233,13 +233,13 @@ const MessageBubble: React.FC<{
           </div>
         )}
 
-        <div className="flex items-center gap-1.5 mt-2.5 pt-1.5 border-t border-[var(--border-subtle)]/60 opacity-80 group-hover:opacity-100 transition-opacity">
+        <div className="flex items-center gap-1.5 mt-2.5 pt-1.5 border-t border-[var(--border-subtle)]/60 opacity-85 group-hover:opacity-100 transition-opacity">
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
           >
-            {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+            {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
             <span>{copied ? 'Copied' : 'Copy'}</span>
           </button>
 
@@ -250,9 +250,9 @@ const MessageBubble: React.FC<{
                 setEditDraft(msg.rawMarkdown);
                 setEditing(true);
               }}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
             >
-              <Edit3 className="w-3 h-3" />
+              <Edit3 className="w-3.5 h-3.5" />
               <span>Edit</span>
             </button>
           )}
@@ -262,9 +262,9 @@ const MessageBubble: React.FC<{
               type="button"
               onClick={() => onRegenerate(msg.id)}
               data-testid="retry-regenerate-btn"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
             >
-              <RefreshCw className="w-3 h-3" />
+              <RefreshCw className="w-3.5 h-3.5" />
               <span>{msg.status === 'error' ? 'Retry' : 'Regenerate'}</span>
             </button>
           )}
@@ -273,9 +273,9 @@ const MessageBubble: React.FC<{
             <button
               type="button"
               onClick={() => onDelete(msg.id)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-[var(--text-secondary)] hover:text-rose-600 hover:bg-rose-500/10 cursor-pointer ml-auto"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-rose-600 hover:bg-rose-500/10 cursor-pointer ml-auto"
             >
-              <Trash2 className="w-3 h-3" />
+              <Trash2 className="w-3.5 h-3.5" />
               <span>Delete</span>
             </button>
           )}
@@ -380,9 +380,9 @@ export const ChatView: React.FC = () => {
               disabled={!activeConversation || activeMessages.length === 0}
               onClick={() => activeConversation && openEpubCustomizer(activeConversation.id)}
               data-testid="export-epub-btn"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm font-semibold shadow-xs transition-colors cursor-pointer"
             >
-              <BookOpen className="w-3.5 h-3.5" />
+              <BookOpen className="w-4 h-4" />
               <span>Export EPUB</span>
             </button>
           </div>
@@ -405,7 +405,7 @@ export const ChatView: React.FC = () => {
                   type="button"
                   onClick={saveTitleRename}
                   data-testid="inline-rename-save"
-                  className="px-2 py-1 rounded bg-indigo-600 text-white text-[11px] cursor-pointer"
+                  className="px-2 py-1 rounded bg-indigo-600 text-white text-xs cursor-pointer"
                 >
                   Save
                 </button>
@@ -424,7 +424,7 @@ export const ChatView: React.FC = () => {
                 >
                   <Pencil className="w-3 h-3" />
                 </button>
-                <span className="text-[11px] opacity-75">
+                <span className="text-xs opacity-75">
                   · {activeMessages.length} message{activeMessages.length === 1 ? '' : 's'} saved automatically
                 </span>
               </>
@@ -558,16 +558,16 @@ export const ChatView: React.FC = () => {
               placeholder="Ask anything... (Shift+Enter for new line; switch models or thinking levels anytime)"
               rows={2}
               data-testid="chat-composer-input"
-              className="flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none max-h-44"
+              className="flex-1 resize-none bg-transparent px-2.5 py-2 text-base text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none max-h-44"
             />
             {isStreaming ? (
               <button
                 type="button"
                 onClick={stopGeneration}
                 data-testid="chat-stop-btn"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold shrink-0 cursor-pointer"
               >
-                <Square className="w-3.5 h-3.5 fill-current" />
+                <Square className="w-4 h-4 fill-current" />
                 <span>Stop</span>
               </button>
             ) : (
@@ -575,9 +575,9 @@ export const ChatView: React.FC = () => {
                 type="submit"
                 disabled={!draft.trim()}
                 data-testid="chat-send-btn"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm font-semibold shrink-0 cursor-pointer"
               >
-                <Send className="w-3.5 h-3.5" />
+                <Send className="w-4 h-4" />
                 <span>Send</span>
               </button>
             )}

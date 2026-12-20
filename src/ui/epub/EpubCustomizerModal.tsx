@@ -207,7 +207,7 @@ export const EpubCustomizerModal: React.FC = () => {
               <h2 className="text-sm font-bold truncate">
                 Create Universal EPUB 3 Ebook
               </h2>
-              <p className="text-[11px] text-[var(--text-secondary)] truncate">
+              <p className="text-xs text-[var(--text-secondary)] truncate">
                 Source: {conversation.title} · {messages.length} persisted messages · Compatible
                 with Kindle, Kobo &amp; EPUB 3 readers
               </p>
@@ -246,10 +246,10 @@ export const EpubCustomizerModal: React.FC = () => {
                   {createdArtifact.edition.chapterCount === 1 ? '' : 's'} ·{' '}
                   {formatBytes(createdArtifact.edition.fileSizeBytes)}
                 </div>
-                <div className="text-[11px] font-mono text-[var(--text-secondary)] break-all">
+                <div className="text-xs font-mono text-[var(--text-secondary)] break-all">
                   SHA-256: {createdArtifact.edition.fileSha256.slice(0, 24)}...
                 </div>
-                <p className="text-[11px] text-[var(--text-secondary)] pt-1">
+                <p className="text-xs text-[var(--text-secondary)] pt-1">
                   Your conversation remains open and editable — you can continue chatting anytime
                   and create future editions without altering this snapshot.
                 </p>
@@ -436,7 +436,7 @@ export const EpubCustomizerModal: React.FC = () => {
                       <div className="text-xs font-semibold text-[var(--text-primary)]">
                         {opt.title}
                       </div>
-                      <div className="text-[11px] mt-0.5">{opt.desc}</div>
+                      <div className="text-xs mt-0.5">{opt.desc}</div>
                     </button>
                   ))}
                 </div>
@@ -452,7 +452,7 @@ export const EpubCustomizerModal: React.FC = () => {
                         type="button"
                         disabled={aiSplitting}
                         onClick={handleAiSuggestSplits}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 text-[11px] font-medium cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 text-xs font-medium cursor-pointer"
                       >
                         <Sparkles className="w-3 h-3" />
                         <span>
@@ -463,7 +463,7 @@ export const EpubCustomizerModal: React.FC = () => {
                     <div className="space-y-1.5 max-h-36 overflow-y-auto">
                       {chapterBreaks.map((br, idx) => (
                         <div key={idx} className="flex items-center gap-2 text-xs">
-                          <span className="text-[10px] font-mono text-[var(--text-secondary)] w-14 shrink-0">
+                          <span className="text-xs font-mono text-[var(--text-secondary)] w-14 shrink-0">
                             Msg #{br.startMessageIndex + 1}
                           </span>
                           <input
@@ -487,7 +487,7 @@ export const EpubCustomizerModal: React.FC = () => {
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-semibold">Cover Design (1600×2400 PNG)</label>
-                  <label className="inline-flex items-center gap-1 text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
+                  <label className="inline-flex items-center gap-1 text-xs text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer">
                     <Upload className="w-3 h-3" />
                     <span>Upload Custom Image</span>
                     <input
@@ -597,7 +597,7 @@ export const EpubCustomizerModal: React.FC = () => {
 
             {/* Footer */}
             <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-t border-[var(--border-subtle)] bg-[var(--surface-elevated)] shrink-0">
-              <span className="text-[11px] text-[var(--text-secondary)]">
+              <span className="text-xs text-[var(--text-secondary)]">
                 Reflowable EPUB 3 · Validated automatically before saving
               </span>
               <div className="flex items-center gap-2">

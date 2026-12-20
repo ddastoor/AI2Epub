@@ -26,7 +26,7 @@ const md = new MarkdownIt({
     return (
       `<div class="code-block-wrapper my-3 rounded-lg overflow-hidden border border-slate-700/60 bg-[#16181f]">` +
       `<div class="flex items-center justify-between px-3 py-1.5 text-xs bg-[#1e212b] text-slate-300 border-b border-slate-700/60">` +
-      `<span class="font-mono uppercase tracking-wider text-[11px]">${md.utils.escapeHtml(label)}</span>` +
+      `<span class="font-mono uppercase tracking-wider text-xs">${md.utils.escapeHtml(label)}</span>` +
       `<button type="button" data-copy-code="${encodedRaw}" class="ai2epub-copy-code-btn px-2 py-0.5 rounded bg-slate-700/70 hover:bg-slate-600 text-slate-100 transition-colors cursor-pointer">Copy</button>` +
       `</div>` +
       `<pre class="!m-0 !border-0 !rounded-none"><code class="hljs language-${md.utils.escapeHtml(label)}">${highlighted}</code></pre>` +

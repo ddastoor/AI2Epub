@@ -43,6 +43,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
     openConversation,
     startNewChat,
     editions,
+    preferences,
     resolvedTheme,
     updatePreferences,
     toasts,
@@ -66,6 +67,11 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
 
   const toggleTheme = () => {
     updatePreferences({ theme: resolvedTheme === 'dark' ? 'light' : 'dark' });
+  };
+
+  const stepFontScale = (delta: number) => {
+    const next = Math.round(Math.max(0.85, Math.min(1.5, (preferences.uiFontScale || 1.0) + delta)) * 100) / 100;
+    updatePreferences({ uiFontScale: next });
   };
 
   const handleSelectNav = (nav: NavSection) => {
@@ -96,13 +102,33 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
             <BookOpen className="w-4 h-4" />
           </div>
           <div>
-            <div className="text-sm font-semibold tracking-tight leading-tight">AI-to-EPUB</div>
-            <div className="text-[11px] text-[var(--text-secondary)] leading-tight" data-testid="sidebar-version">
+            <div className="text-base font-semibold tracking-tight leading-tight">AI-to-EPUB</div>
+            <div className="text-xs text-[var(--text-secondary)] leading-tight" data-testid="sidebar-version">
               {APP_DISPLAY_VERSION}
             </div>
           </div>
         </button>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => stepFontScale(-0.1)}
+            aria-label="Decrease text size"
+            title="Decrease text size"
+            data-testid="quick-font-decrease"
+            className="px-1.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            A−
+          </button>
+          <button
+            type="button"
+            onClick={() => stepFontScale(0.1)}
+            aria-label="Increase text size"
+            title="Increase text size"
+            data-testid="quick-font-increase"
+            className="px-1.5 py-1.5 rounded-lg text-sm font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            A+
+          </button>
           <button
             type="button"
             onClick={toggleTheme}
@@ -158,12 +184,12 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
                 <span>{item.label}</span>
               </span>
               {item.id === 'library' && editions.length > 0 && (
-                <span className="text-[11px] px-1.5 py-0.5 rounded-full bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 font-semibold">
+                <span className="text-xs px-1.5 py-0.5 rounded-full bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 font-semibold">
                   {editions.length}
                 </span>
               )}
               {item.id === 'conversations' && conversations.length > 0 && (
-                <span className="text-[11px] text-[var(--text-secondary)]">
+                <span className="text-xs text-[var(--text-secondary)]">
                   {conversations.length}
                 </span>
               )}
@@ -175,25 +201,25 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
       {/* Quick Recent Conversations Search & List */}
       <div className="mt-4 px-3 flex flex-col flex-1 min-h-0">
         <div className="flex items-center justify-between mb-1.5 px-0.5">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+          <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
             Recent Chats
           </span>
         </div>
         <div className="relative mb-2">
-          <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
+          <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
           <input
             type="text"
             value={sidebarSearch}
             onChange={(e) => setSidebarSearch(e.target.value)}
             placeholder="Filter recent..."
             aria-label="Filter recent conversations"
-            className="w-full pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-[var(--surface-card)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+            className="w-full pl-8 pr-2.5 py-2 text-sm rounded-lg bg-[var(--surface-card)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
           />
         </div>
 
         <div className="flex-1 overflow-y-auto space-y-1 pb-4" data-testid="sidebar-conversation-list">
           {filteredSidebarConversations.length === 0 ? (
-            <div className="text-xs text-[var(--text-secondary)] px-2 py-4 text-center">
+            <div className="text-sm text-[var(--text-secondary)] px-2 py-4 text-center">
               {conversations.length === 0
                 ? 'No saved conversations yet.'
                 : 'No matching chats.'}
@@ -207,16 +233,16 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
                   type="button"
                   onClick={() => handleOpenConversation(conv.id)}
                   data-testid={`sidebar-conv-${conv.id}`}
-                  className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors cursor-pointer ${
+                  className={`w-full text-left px-2.5 py-2.5 rounded-lg transition-colors cursor-pointer ${
                     isCurrent
                       ? 'bg-[var(--surface-card)] border border-[var(--border-subtle)] shadow-xs'
                       : 'hover:bg-black/5 dark:hover:bg-white/5 border border-transparent'
                   }`}
                 >
-                  <div className="text-xs font-medium truncate text-[var(--text-primary)]">
+                  <div className="text-sm font-medium truncate text-[var(--text-primary)]">
                     {conv.title}
                   </div>
-                  <div className="flex items-center justify-between gap-2 mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                  <div className="flex items-center justify-between gap-2 mt-0.5 text-xs text-[var(--text-secondary)]">
                     <span className="truncate">
                       {PROVIDERS[conv.activeProviderId]?.shortName} · {conv.messageCount} msg
                       {conv.messageCount === 1 ? '' : 's'}
@@ -266,7 +292,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
           >
             <Menu className="w-5 h-5" />
           </button>
-          <span className="text-sm font-semibold truncate px-2">
+          <span className="text-base font-semibold truncate px-2">
             {activeNav === 'chat'
               ? activeConversation?.title || 'AI-to-EPUB'
               : NAV_ITEMS.find((n) => n.id === activeNav)?.label || 'AI-to-EPUB'}
@@ -305,13 +331,13 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
                 type="button"
                 onClick={() => setActiveNav(tab.id)}
                 data-testid={`mobile-tab-${tab.id}`}
-                className={`flex flex-col items-center justify-center py-2 text-[10px] font-medium cursor-pointer ${
+                className={`flex flex-col items-center justify-center py-2.5 text-xs font-medium cursor-pointer ${
                   active
                     ? 'text-indigo-600 dark:text-indigo-400'
                     : 'text-[var(--text-secondary)]'
                 }`}
               >
-                <Icon className="w-4 h-4 mb-0.5" />
+                <Icon className="w-5 h-5 mb-0.5" />
                 <span>{tab.label}</span>
               </button>
             );
@@ -353,7 +379,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
                 <div className="flex-1 min-w-0">
                   <div className="text-xs font-semibold text-[var(--text-primary)]">{toast.title}</div>
                   {toast.detail && (
-                    <div className="text-[11px] text-[var(--text-secondary)] mt-0.5 break-words">
+                    <div className="text-xs text-[var(--text-secondary)] mt-0.5 break-words">
                       {toast.detail}
                     </div>
                   )}

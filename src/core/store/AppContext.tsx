@@ -47,6 +47,7 @@ export interface ToastNotice {
 
 const DEFAULT_PREFERENCES: AppPreferences = {
   theme: 'system',
+  uiFontScale: 1.0,
   defaultProviderId: 'gemini',
   defaultAccountByProvider: {},
   defaultModelByProvider: {
@@ -256,6 +257,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       document.documentElement.classList.toggle('dark', resolvedTheme === 'dark');
     }
   }, [resolvedTheme]);
+
+  // Apply dynamic user UI font scale multiplier cleanly to CSS root
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      const clamped = Math.max(0.85, Math.min(1.5, Number(preferences.uiFontScale) || 1.0));
+      document.documentElement.style.setProperty('--ui-font-scale', clamped.toFixed(2));
+    }
+  }, [preferences.uiFontScale]);
 
   // Android hardware back button handling
   useEffect(() => {

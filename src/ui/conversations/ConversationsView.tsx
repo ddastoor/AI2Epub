@@ -258,13 +258,13 @@ export const ConversationsView: React.FC = () => {
                             {conv.title}
                           </span>
                           {conv.folderTag && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 text-[10px] font-medium">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 text-xs font-medium">
                               <Tag className="w-2.5 h-2.5" />
                               {conv.folderTag}
                             </span>
                           )}
                           {edCount > 0 && (
-                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium">
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-xs font-medium">
                               {edCount} EPUB edition{edCount === 1 ? '' : 's'}
                             </span>
                           )}
@@ -274,7 +274,7 @@ export const ConversationsView: React.FC = () => {
                             {conv.lastMessagePreview}
                           </p>
                         )}
-                        <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11px] text-[var(--text-secondary)]">
+                        <div className="flex flex-wrap items-center gap-2 mt-1.5 text-xs text-[var(--text-secondary)]">
                           <span>
                             {PROVIDERS[conv.activeProviderId]?.shortName} · {conv.activeModelId}
                           </span>

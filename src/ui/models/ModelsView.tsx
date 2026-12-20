@@ -203,7 +203,7 @@ export const ModelsView: React.FC = () => {
               Add Model
             </button>
           </div>
-          <div className="flex flex-wrap gap-3 text-[11px] text-[var(--text-secondary)]">
+          <div className="flex flex-wrap gap-3 text-xs text-[var(--text-secondary)]">
             <label className="flex items-center gap-1.5">
               <span>Context window:</span>
               <input
@@ -239,24 +239,24 @@ export const ModelsView: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-2">
                     <Cpu className="w-4 h-4 text-indigo-500 shrink-0" />
                     <span className="font-semibold text-sm">{model.displayName}</span>
-                    <code className="text-[11px] px-1.5 py-0.5 rounded bg-[var(--surface-elevated)] border border-[var(--border-subtle)]">
+                    <code className="text-xs px-1.5 py-0.5 rounded bg-[var(--surface-elevated)] border border-[var(--border-subtle)]">
                       {model.modelId}
                     </code>
-                    <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--surface-elevated)] text-[var(--text-secondary)]">
+                    <span className="text-xs uppercase tracking-wider px-1.5 py-0.5 rounded bg-[var(--surface-elevated)] text-[var(--text-secondary)]">
                       {model.source}
                     </span>
                     {model.userCapabilityOverride && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium">
+                      <span className="text-xs px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium">
                         Custom Override
                       </span>
                     )}
                     {isDefault && (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold">
+                      <span className="text-xs px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold">
                         Default
                       </span>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)]">
                     <span>Context: {(model.contextWindow / 1000).toFixed(0)}k</span>
                     <span>·</span>
                     <span>Max Out: {(model.maxOutputTokens / 1000).toFixed(0)}k</span>
@@ -331,7 +331,7 @@ export const ModelsView: React.FC = () => {
                   <h3 className="text-sm font-bold">
                     Thinking Capability Override — {editingModel.displayName}
                   </h3>
-                  <p className="text-[11px] text-[var(--text-secondary)] font-mono">
+                  <p className="text-xs text-[var(--text-secondary)] font-mono">
                     {editingModel.modelId}
                   </p>
                 </div>

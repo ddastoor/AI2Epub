@@ -162,7 +162,7 @@ export const EpubLibraryView: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => setEditingId(null)}
-                              className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-[11px] cursor-pointer"
+                              className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] text-xs cursor-pointer"
                             >
                               Cancel
                             </button>
@@ -172,7 +172,7 @@ export const EpubLibraryView: React.FC = () => {
                                 await renameEdition(ed.id, editEditionName, editBookTitle);
                                 setEditingId(null);
                               }}
-                              className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-medium cursor-pointer"
+                              className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white text-xs font-medium cursor-pointer"
                             >
                               Save
                             </button>
@@ -186,7 +186,7 @@ export const EpubLibraryView: React.FC = () => {
                             </h3>
                             <span
                               title="Passed structural, XHTML, manifest, link & message completeness validation"
-                              className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 shrink-0"
+                              className="inline-flex items-center gap-0.5 text-xs px-1.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 shrink-0"
                             >
                               <CheckCircle2 className="w-2.5 h-2.5" />
                               EPUB 3
@@ -195,15 +195,15 @@ export const EpubLibraryView: React.FC = () => {
                           <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400" data-testid="epub-card-edition">
                             {ed.editionName}
                           </div>
-                          <div className="text-[11px] text-[var(--text-secondary)]">
+                          <div className="text-xs text-[var(--text-secondary)]">
                             {ed.messageCountSnapshot} messages · {ed.chapterCount} ch ·{' '}
                             {formatBytes(ed.fileSizeBytes)} · {formatRelativeDate(ed.createdAt)}
                           </div>
-                          <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                          <div className="text-xs text-[var(--text-secondary)] truncate">
                             Source: {ed.conversationTitleSnapshot}
                           </div>
                           <div
-                            className="text-[10px] font-mono text-[var(--text-secondary)] opacity-75 truncate"
+                            className="text-xs font-mono text-[var(--text-secondary)] opacity-75 truncate"
                             data-testid="epub-card-sha256"
                           >
                             SHA-256: {ed.fileSha256}
@@ -282,7 +282,7 @@ export const EpubLibraryView: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setFilterConversationId(ed.conversationId)}
-                          className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-[var(--surface-elevated)] border border-[var(--border-subtle)] cursor-pointer"
+                          className="px-2 py-1 rounded-lg text-xs font-semibold bg-[var(--surface-elevated)] border border-[var(--border-subtle)] cursor-pointer"
                         >
                           {siblingCount} eds
                         </button>

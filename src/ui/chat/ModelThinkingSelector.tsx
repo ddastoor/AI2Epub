@@ -62,9 +62,9 @@ export const ModelThinkingSelector: React.FC = () => {
           type="button"
           onClick={() => setPanelOpen((v) => !v)}
           data-testid="model-selector-trigger"
-          className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--surface-elevated)] hover:bg-black/5 dark:hover:bg-white/10 border border-[var(--border-subtle)] text-xs font-medium transition-colors cursor-pointer"
+          className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--surface-elevated)] hover:bg-black/5 dark:hover:bg-white/10 border border-[var(--border-subtle)] text-sm font-medium transition-colors cursor-pointer"
         >
-          <Sparkles className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+          <Sparkles className="w-4 h-4 text-indigo-500 shrink-0" />
           <span className="font-semibold text-[var(--text-primary)]" data-testid="active-provider-label">
             {PROVIDERS[activeProviderId].shortName}
           </span>
@@ -74,27 +74,27 @@ export const ModelThinkingSelector: React.FC = () => {
           </span>
           {activeAccount ? (
             <span
-              className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-[10px]"
+              className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs"
               data-testid="active-account-badge"
             >
-              <KeyRound className="w-2.5 h-2.5" />
+              <KeyRound className="w-3 h-3" />
               {activeAccount.label}
             </span>
           ) : (
-            <span className="hidden sm:inline-flex px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px]">
+            <span className="hidden sm:inline-flex px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs">
               No Key
             </span>
           )}
-          <ChevronDown className={`w-3.5 h-3.5 text-[var(--text-secondary)] transition-transform ${panelOpen ? 'rotate-180' : ''}`} />
+          <ChevronDown className={`w-4 h-4 text-[var(--text-secondary)] transition-transform ${panelOpen ? 'rotate-180' : ''}`} />
         </button>
 
         {activeThinkingCapability.kind === 'unsupported' ? (
           <div
             data-testid="thinking-unsupported-badge"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)]"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)]"
             title={activeThinkingCapability.reason}
           >
-            <Brain className="w-3.5 h-3.5 opacity-55 shrink-0" />
+            <Brain className="w-4 h-4 opacity-55 shrink-0" />
             <span>Thinking effort not configurable for this model.</span>
           </div>
         ) : (
@@ -102,9 +102,9 @@ export const ModelThinkingSelector: React.FC = () => {
             type="button"
             onClick={() => setPanelOpen(true)}
             data-testid="thinking-pill-trigger"
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-indigo-600/10 hover:bg-indigo-600/18 border border-indigo-500/30 text-[11px] font-medium text-indigo-700 dark:text-indigo-300 transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600/10 hover:bg-indigo-600/18 border border-indigo-500/30 text-xs font-medium text-indigo-700 dark:text-indigo-300 transition-colors cursor-pointer"
           >
-            <Brain className="w-3.5 h-3.5 shrink-0" />
+            <Brain className="w-4 h-4 shrink-0" />
             <span>{activeThinkingCapability.label}:</span>
             <strong data-testid="active-thinking-label">
               {formatThinkingSelectionShort(activeThinkingSelection)}
@@ -136,7 +136,7 @@ export const ModelThinkingSelector: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-1.5">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-1.5">
                 1. AI Provider
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
@@ -165,7 +165,7 @@ export const ModelThinkingSelector: React.FC = () => {
               <div className="flex items-center justify-between mb-1.5">
                 <label
                   htmlFor="selector-account-dropdown"
-                  className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]"
+                  className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]"
                 >
                   2. Account / API Key Profile
                 </label>
@@ -175,7 +175,7 @@ export const ModelThinkingSelector: React.FC = () => {
                     setPanelOpen(false);
                     setActiveNav('accounts');
                   }}
-                  className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                  className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                 >
                   Manage keys
                 </button>
@@ -191,19 +191,19 @@ export const ModelThinkingSelector: React.FC = () => {
                       setPanelOpen(false);
                       setActiveNav('accounts');
                     }}
-                    className="px-2.5 py-1 rounded-md bg-amber-600 text-white text-[11px] font-medium shrink-0 cursor-pointer"
+                    className="px-2.5 py-1 rounded-md bg-amber-600 text-white text-xs font-medium shrink-0 cursor-pointer"
                   >
                     Add Key
                   </button>
                 </div>
               ) : (
-                <select
-                  id="selector-account-dropdown"
-                  data-testid="selector-account-dropdown"
-                  value={activeAccountId || ''}
-                  onChange={(e) => selectAccount(e.target.value || undefined)}
-                  className="w-full px-3 py-2 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-                >
+            <select
+              id="selector-account-dropdown"
+              data-testid="selector-account-dropdown"
+              value={activeAccountId || ''}
+              onChange={(e) => selectAccount(e.target.value || undefined)}
+              className="w-full px-3 py-2.5 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+            >
                   {providerAccounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
                       {acc.label} ({acc.keyPreview})
@@ -224,7 +224,7 @@ export const ModelThinkingSelector: React.FC = () => {
               <div className="flex items-center justify-between mb-1.5">
                 <label
                   htmlFor="selector-model-dropdown"
-                  className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]"
+                  className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]"
                 >
                   3. Model
                 </label>
@@ -234,7 +234,7 @@ export const ModelThinkingSelector: React.FC = () => {
                     setPanelOpen(false);
                     setActiveNav('models');
                   }}
-                  className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                  className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                 >
                   Models &amp; overrides
                 </button>
@@ -244,7 +244,7 @@ export const ModelThinkingSelector: React.FC = () => {
                 data-testid="selector-model-dropdown"
                 value={activeModelId}
                 onChange={(e) => selectModel(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                className="w-full px-3 py-2.5 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-sm text-[var(--text-primary)] focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
               >
                 {providerModels.map((m) => (
                   <option key={m.compositeId} value={m.modelId}>
@@ -269,7 +269,7 @@ export const ModelThinkingSelector: React.FC = () => {
                   </span>
                 </div>
                 {activeThinkingCapability.kind !== 'unsupported' && (
-                  <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)] cursor-pointer">
+                  <label className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer">
                     <input
                       type="checkbox"
                       checked={saveAsDefault}
@@ -283,7 +283,7 @@ export const ModelThinkingSelector: React.FC = () => {
               </div>
 
               {thinkingAdjustmentNotice && (
-                <div className="flex items-start gap-1.5 p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-200">
+                <div className="flex items-start gap-1.5 p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-200">
                   <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                   <span>{thinkingAdjustmentNotice}</span>
                 </div>
