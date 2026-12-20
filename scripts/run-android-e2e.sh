@@ -84,9 +84,18 @@ sleep 3
 adb -s "${SERIAL}" shell am force-stop com.ddastoor.ai2epub
 adb -s "${SERIAL}" uninstall com.ddastoor.ai2epub >/dev/null 2>&1 || true
 
-echo "[android:e2e] Running Android instrumentation & UI Automator E2E tests via Gradle..."
-cd "${REPO_ROOT}/android"
-ANDROID_SERIAL="${SERIAL}" ./gradlew :app:connectedDebugAndroidTest --no-daemon
+echo "[android:e2e] Installing Debug + AndroidTest APKs and executing instrumentation & UI Automator E2E suite..."
+adb -s "${SERIAL}" install -r "${REPO_ROOT}/android/app/build/outputs/apk/debug/app-debug.apk"
+adb -s "${SERIAL}" install -r "${REPO_ROOT}/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+
+INSTR_OUTPUT="$(adb -s "${SERIAL}" shell am instrument -w -e class com.ddastoor.ai2epub.Ai2EpubAndroidE2ETest com.ddastoor.ai2epub.test/androidx.test.runner.AndroidJUnitRunner 2>&1)"
+echo "${INSTR_OUTPUT}" | tee "${LOG_DIR}/instrumentation.txt"
+
+if ! echo "${INSTR_OUTPUT}" | grep -q "OK (4 tests)"; then
+  echo "[android:e2e] ERROR: Android instrumentation E2E suite did not pass all 4 tests!"
+  adb -s "${SERIAL}" logcat -d > "${LOG_DIR}/logcat.txt" || true
+  exit 1
+fi
 
 # Check logcat for fatal crashes in our package
 adb -s "${SERIAL}" logcat -d > "${LOG_DIR}/logcat.txt" || true
