@@ -1,4 +1,4 @@
-import { registerPlugin } from '@capacitor/core';
+import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import type {
   AccountProfile,
   AppPreferences,
@@ -14,9 +14,13 @@ import type {
   CredentialVaultAdapter,
   CredentialVaultStatus,
   DeliveryResult,
+  DictationAvailability,
+  DictationCallbacks,
+  DictationState,
   EpubDeliveryAdapter,
   PlatformStorageAdapter,
   StorageStats,
+  VoiceDictationAdapter,
 } from '@/platform/storage-types';
 import { buildEpubFilename } from '@/platform/web/web-delivery';
 
@@ -93,9 +97,33 @@ interface EpubDeliveryNative {
   }): Promise<DeliveryResult>;
 }
 
+interface VoiceDictationNative {
+  checkAvailability(): Promise<DictationAvailability>;
+  start(options?: { language?: string }): Promise<{ started: boolean; engine: string }>;
+  stop(): Promise<void>;
+  cancel(): Promise<void>;
+  addListener(
+    eventName: 'dictationPartial',
+    listenerFunc: (data: { text: string }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'dictationFinal',
+    listenerFunc: (data: { text: string }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'dictationState',
+    listenerFunc: (data: { state: DictationState }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'dictationError',
+    listenerFunc: (data: { code?: number; message: string }) => void,
+  ): Promise<PluginListenerHandle>;
+}
+
 const SecureCredentials = registerPlugin<SecureCredentialsNative>('SecureCredentials');
 const NativeDatabase = registerPlugin<NativeDatabaseNative>('NativeDatabase');
 const EpubDelivery = registerPlugin<EpubDeliveryNative>('EpubDelivery');
+const VoiceDictation = registerPlugin<VoiceDictationNative>('VoiceDictation');
 
 export class AndroidKeystoreVault implements CredentialVaultAdapter {
   private sessionSecrets = new Map<string, string>();
@@ -336,5 +364,72 @@ export class AndroidEpubDelivery implements EpubDeliveryAdapter {
       title: edition.bookTitle,
       epubBase64: bytesToBase64(epubBytes),
     });
+  }
+}
+
+export class AndroidVoiceDictation implements VoiceDictationAdapter {
+  readonly platform = 'android' as const;
+  private listenerHandles: PluginListenerHandle[] = [];
+
+  private async clearListeners(): Promise<void> {
+    const old = this.listenerHandles;
+    this.listenerHandles = [];
+    for (const handle of old) {
+      try {
+        await handle.remove();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }
+
+  async checkAvailability(): Promise<DictationAvailability> {
+    return VoiceDictation.checkAvailability();
+  }
+
+  async start(
+    callbacks: DictationCallbacks,
+    options?: { language?: string },
+  ): Promise<void> {
+    await this.clearListeners();
+
+    const handles = await Promise.all([
+      VoiceDictation.addListener('dictationPartial', ({ text }) => {
+        callbacks.onPartial(text || '');
+      }),
+      VoiceDictation.addListener('dictationFinal', ({ text }) => {
+        if (text) callbacks.onFinal(text);
+      }),
+      VoiceDictation.addListener('dictationState', ({ state }) => {
+        callbacks.onStateChange(state || 'idle');
+      }),
+      VoiceDictation.addListener('dictationError', ({ message }) => {
+        if (message) callbacks.onError(message);
+      }),
+    ]);
+    this.listenerHandles = handles;
+
+    try {
+      await VoiceDictation.start({
+        language:
+          options?.language ||
+          (typeof navigator !== 'undefined' && navigator.language) ||
+          'en-US',
+      });
+    } catch (err) {
+      callbacks.onStateChange('idle');
+      callbacks.onError(
+        err instanceof Error ? err.message : 'Unable to start Android voice dictation.',
+      );
+    }
+  }
+
+  async stop(): Promise<void> {
+    await VoiceDictation.stop();
+  }
+
+  async cancel(): Promise<void> {
+    await VoiceDictation.cancel();
+    await this.clearListeners();
   }
 }

@@ -46,7 +46,48 @@ test.describe('Responsive Mobile Layout, Dynamic Phone Typography & UI Font Size
     await page.getByTestId('account-save-btn').click();
 
     await page.getByTestId('mobile-tab-chat').click();
-    await page.getByTestId('chat-composer-input').fill('Mobile conversation to delete');
+    await expect(page.getByTestId('chat-dictate-btn')).toBeVisible();
+
+    // Test mobile mic dictation cleanly with mocked Web Speech API
+    await page.evaluate(() => {
+      class MockMobileSpeechRecognition {
+        continuous = false;
+        interimResults = false;
+        lang = '';
+        maxAlternatives = 1;
+        onstart: (() => void) | null = null;
+        onend: (() => void) | null = null;
+        onresult: ((e: unknown) => void) | null = null;
+        onerror: ((e: unknown) => void) | null = null;
+        constructor() {
+          (window as unknown as Record<string, unknown>).__mobileSpeechRec = this;
+        }
+        start() {
+          this.onstart?.();
+        }
+        stop() {
+          this.onend?.();
+        }
+        abort() {
+          this.onend?.();
+        }
+      }
+      (window as unknown as Record<string, unknown>).SpeechRecognition = MockMobileSpeechRecognition;
+    });
+    await page.getByTestId('chat-dictate-btn').click();
+    await expect(page.getByTestId('dictation-status-bar')).toBeVisible();
+    await page.evaluate(() => {
+      const rec = (window as unknown as Record<string, any>).__mobileSpeechRec;
+      rec.onresult({
+        resultIndex: 0,
+        results: {
+          length: 1,
+          0: { isFinal: true, length: 1, 0: { transcript: 'Mobile conversation to delete' } },
+        },
+      });
+    });
+    await page.getByTestId('dictation-done-btn').click();
+    await expect(page.getByTestId('chat-composer-input')).toHaveValue('Mobile conversation to delete');
     await page.getByTestId('chat-send-btn').click();
     await expect(page.getByTestId('chat-message-assistant').first()).toBeVisible();
 

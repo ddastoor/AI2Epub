@@ -4,6 +4,7 @@ import android.os.Bundle;
 import com.ddastoor.ai2epub.plugins.EpubDeliveryPlugin;
 import com.ddastoor.ai2epub.plugins.NativeDatabasePlugin;
 import com.ddastoor.ai2epub.plugins.SecureCredentialsPlugin;
+import com.ddastoor.ai2epub.plugins.VoiceDictationPlugin;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -12,6 +13,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SecureCredentialsPlugin.class);
         registerPlugin(NativeDatabasePlugin.class);
         registerPlugin(EpubDeliveryPlugin.class);
+        registerPlugin(VoiceDictationPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

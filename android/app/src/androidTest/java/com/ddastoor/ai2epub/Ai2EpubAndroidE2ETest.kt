@@ -49,9 +49,16 @@ class Ai2EpubAndroidE2ETest {
 
     @Test
     fun test01_appLaunchesAndRendersWebViewWithUnifiedVersion() {
-        val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+        val pkgInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            android.content.pm.PackageManager.GET_PERMISSIONS
+        )
         assertNotNull("versionName must be populated from unified version.properties", pkgInfo.versionName)
         assertTrue("versionName must follow SemVer", Regex("""\d+\.\d+\.\d+""").matches(pkgInfo.versionName!!))
+        assertTrue(
+            "RECORD_AUDIO permission must be declared in APK manifest for voice dictation",
+            pkgInfo.requestedPermissions?.contains(android.Manifest.permission.RECORD_AUDIO) == true
+        )
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             // Wait for app window and WebView content to appear without crashing
@@ -73,7 +80,8 @@ class Ai2EpubAndroidE2ETest {
                             hasRoot: !!document.getElementById('root') && document.getElementById('root').innerHTML.length > 50,
                             platform: (window.Capacitor && window.Capacitor.getPlatform) ? window.Capacitor.getPlatform() : 'unknown',
                             isNative: !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()),
-                            bodyTextLen: (document.body.innerText || '').trim().length
+                            bodyTextLen: (document.body.innerText || '').trim().length,
+                            hasMicButton: !!document.querySelector('[data-testid="chat-dictate-btn"]')
                           });
                         })();
                         """.trimIndent()
@@ -88,6 +96,7 @@ class Ai2EpubAndroidE2ETest {
             assertTrue("Expected AI-to-EPUB document title, got: $jsResult", jsResult.contains("AI-to-EPUB"))
             assertTrue("Expected native Android Capacitor platform, got: $jsResult", jsResult.contains("android"))
             assertTrue("Expected rendered React root inside WebView, got: $jsResult", jsResult.contains("\\\"hasRoot\\\":true"))
+            assertTrue("Expected Mic dictation button rendered in ChatView, got: $jsResult", jsResult.contains("\\\"hasMicButton\\\":true"))
         }
     }
 
@@ -265,6 +274,9 @@ class Ai2EpubAndroidE2ETest {
                               var ed2Read = await C.NativeDatabase.getEditionBinary({ binaryStorageKey: 'bin_aed_2' });
                               var editionsList = await C.NativeDatabase.listEditions({ conversationId: convId });
                               var readersInfo = await C.EpubDelivery.getInstalledReadersInfo();
+                              var dictationAvail = await C.VoiceDictation.checkAvailability();
+                              await C.VoiceDictation.stop();
+                              await C.VoiceDictation.cancel();
 
                               // Create a disposable conversation, delete it via NativeDatabase.deleteConversation,
                               // and verify its messages are removed while main conversation & EPUB editions remain intact
@@ -310,7 +322,8 @@ class Ai2EpubAndroidE2ETest {
                                 ed2Distinct: ed2Read.epubBase64 === ed2B64 && ed1Read.epubBase64 !== ed2Read.epubBase64,
                                 readersChecked: typeof readersInfo.kindleInstalled === 'boolean' && typeof readersInfo.koboInstalled === 'boolean',
                                 tempDeletedCleanly: deletedConvLookup.item === null && deletedMsgsLookup.items.length === 0,
-                                editionsPreservedAfterDelete: editionsAfterDelete.items.length === 2
+                                editionsPreservedAfterDelete: editionsAfterDelete.items.length === 2,
+                                dictationPluginResponded: typeof dictationAvail.available === 'boolean' && typeof dictationAvail.engine === 'string'
                               });
                             } catch (e) {
                               window.__e2eAndroidResult = JSON.stringify({ ok: false, error: String(e) });
@@ -348,6 +361,7 @@ class Ai2EpubAndroidE2ETest {
             assertTrue("Installed reader capability check failed: $resultJson", resultJson.contains("\\\"readersChecked\\\":true"))
             assertTrue("Conversation deletion check failed: $resultJson", resultJson.contains("\\\"tempDeletedCleanly\\\":true"))
             assertTrue("EPUB preservation after delete failed: $resultJson", resultJson.contains("\\\"editionsPreservedAfterDelete\\\":true"))
+            assertTrue("Native VoiceDictation plugin bridge check failed: $resultJson", resultJson.contains("\\\"dictationPluginResponded\\\":true"))
         }
 
         // Verify SQLite DB persisted cleanly on disk even after ActivityScenario closed!

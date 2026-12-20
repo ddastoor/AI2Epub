@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Android 11+ (API 30+) explicit package visibility for Kindle, Kobo, and universal EPUB readers -->
+    <!-- Android 11+ (API 30+) explicit package visibility for Kindle, Kobo, EPUB readers, and Speech Recognition -->
     <queries>
         <package android:name="com.amazon.kindle" />
         <package android:name="com.kobobooks.android" />
@@ -12,6 +12,12 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:mimeType="application/epub+zip" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
     </queries>
 
@@ -51,4 +57,5 @@
     </application>
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 </manifest>

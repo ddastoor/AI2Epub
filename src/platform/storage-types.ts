@@ -104,3 +104,27 @@ export interface EpubDeliveryAdapter {
     epubHandlerCount: number;
   }>;
 }
+
+export type DictationState = 'idle' | 'listening' | 'processing';
+
+export interface DictationAvailability {
+  available: boolean;
+  engine: 'web_speech_api' | 'android_speech_recognizer' | 'android_intent_fallback' | 'unsupported';
+  hasPermission?: boolean;
+  reason?: string;
+}
+
+export interface DictationCallbacks {
+  onPartial: (interimText: string) => void;
+  onFinal: (finalText: string) => void;
+  onStateChange: (state: DictationState) => void;
+  onError: (message: string) => void;
+}
+
+export interface VoiceDictationAdapter {
+  readonly platform: 'web' | 'android';
+  checkAvailability(): Promise<DictationAvailability>;
+  start(callbacks: DictationCallbacks, options?: { language?: string }): Promise<void>;
+  stop(): Promise<void>;
+  cancel(): Promise<void>;
+}

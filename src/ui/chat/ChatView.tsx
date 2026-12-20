@@ -8,12 +8,15 @@ import {
   ChevronRight,
   Copy,
   Edit3,
+  Mic,
+  MicOff,
   Pencil,
   RefreshCw,
   Send,
   Sparkles,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { ChatMessage } from '@/core/types';
 import { renderChatMarkdownToHtml } from '@/core/chat/markdown-ui';
@@ -22,6 +25,9 @@ import {
   PROVIDERS,
 } from '@/core/models/capability-registry';
 import { useApp } from '@/core/store/AppContext';
+import { getPlatformServices } from '@/platform';
+import type { DictationState } from '@/platform/storage-types';
+import { mergeDictationDraft } from '@/platform/web/web-dictation';
 import { ModelThinkingSelector } from '@/ui/chat/ModelThinkingSelector';
 import { ConfirmDialog } from '@/ui/common/ConfirmDialog';
 
@@ -306,6 +312,7 @@ export const ChatView: React.FC = () => {
     generateAiContextSummary,
     selectModel,
     setActiveNav,
+    pushToast,
   } = useApp();
 
   const [draft, setDraft] = useState('');
@@ -313,7 +320,89 @@ export const ChatView: React.FC = () => {
   const [titleDraft, setTitleDraft] = useState('');
   const [confirmDeleteActive, setConfirmDeleteActive] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
+  const [dictationState, setDictationState] = useState<DictationState>('idle');
+  const [dictationLivePreview, setDictationLivePreview] = useState('');
   const scrollEndRef = useRef<HTMLDivElement>(null);
+
+  // Refs prevent stale closures inside Web Speech API / Android native SpeechRecognizer callbacks
+  const dictationBaseDraftRef = useRef('');
+  const dictationCommittedRef = useRef('');
+  const dictationCancelledRef = useRef(false);
+
+  const isDictating = dictationState !== 'idle';
+
+  // Always release microphone resources if user navigates away or unmounts ChatView
+  useEffect(() => {
+    return () => {
+      dictationCancelledRef.current = true;
+      getPlatformServices().dictation.cancel().catch(() => {});
+    };
+  }, []);
+
+  const handleToggleDictation = async () => {
+    const { dictation } = getPlatformServices();
+    if (dictationState !== 'idle') {
+      await dictation.stop();
+      return;
+    }
+
+    dictationBaseDraftRef.current = draft;
+    dictationCommittedRef.current = '';
+    dictationCancelledRef.current = false;
+    setDictationLivePreview('');
+
+    await dictation.start({
+      onPartial: (interim) => {
+        if (dictationCancelledRef.current) return;
+        setDictationLivePreview(interim);
+        setDraft(
+          mergeDictationDraft(
+            dictationBaseDraftRef.current,
+            dictationCommittedRef.current,
+            interim,
+          ),
+        );
+      },
+      onFinal: (finalChunk) => {
+        if (dictationCancelledRef.current) return;
+        const clean = finalChunk.trim();
+        if (clean) {
+          dictationCommittedRef.current = dictationCommittedRef.current
+            ? `${dictationCommittedRef.current} ${clean}`
+            : clean;
+        }
+        setDictationLivePreview('');
+        setDraft(
+          mergeDictationDraft(
+            dictationBaseDraftRef.current,
+            dictationCommittedRef.current,
+            '',
+          ),
+        );
+      },
+      onStateChange: (nextState) => {
+        setDictationState(nextState);
+        if (nextState === 'idle') {
+          setDictationLivePreview('');
+        }
+      },
+      onError: (message) => {
+        pushToast({
+          kind: 'warning',
+          title: 'Voice Dictation',
+          detail: message,
+        });
+      },
+    });
+  };
+
+  const handleCancelDictation = async () => {
+    dictationCancelledRef.current = true;
+    await getPlatformServices().dictation.cancel();
+    setDraft(dictationBaseDraftRef.current);
+    setDictationLivePreview('');
+    setDictationState('idle');
+  };
 
   const conversationEditionsCount = useMemo(() => {
     if (!activeConversation) return 0;
@@ -332,6 +421,12 @@ export const ChatView: React.FC = () => {
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (dictationState !== 'idle') {
+      dictationCancelledRef.current = true;
+      await getPlatformServices().dictation.cancel().catch(() => {});
+      setDictationState('idle');
+      setDictationLivePreview('');
+    }
     const text = draft.trim();
     if (!text || isStreaming) return;
     setDraft('');
@@ -562,17 +657,81 @@ export const ChatView: React.FC = () => {
       </div>
 
       <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-card)] px-4 py-3">
-        <form onSubmit={handleSubmit} className="max-w-3xl mx-auto">
+        <form onSubmit={handleSubmit} className="max-w-3xl mx-auto space-y-2">
+          {isDictating && (
+            <div
+              data-testid="dictation-status-bar"
+              className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-pulse shrink-0" />
+                <span className="font-semibold shrink-0">
+                  {dictationState === 'processing' ? 'Finishing dictation…' : 'Listening…'}
+                </span>
+                {dictationLivePreview && (
+                  <span className="truncate opacity-80 italic" data-testid="dictation-live-preview">
+                    {dictationLivePreview}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleCancelDictation}
+                  data-testid="dictation-cancel-btn"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rose-500/30 hover:bg-rose-500/15 font-medium cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Cancel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleDictation}
+                  data-testid="dictation-done-btn"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Done</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="flex items-end gap-2 rounded-2xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 p-2">
             <textarea
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Ask anything... (Shift+Enter for new line; switch models or thinking levels anytime)"
+              placeholder={
+                isDictating
+                  ? 'Speak now — words appear here automatically...'
+                  : 'Ask anything or tap the mic to dictate...'
+              }
               rows={2}
               data-testid="chat-composer-input"
               className="flex-1 resize-none bg-transparent px-2.5 py-2 text-base text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:outline-none max-h-44"
             />
+            {!isStreaming && (
+              <button
+                type="button"
+                onClick={handleToggleDictation}
+                aria-label={isDictating ? 'Stop dictation' : 'Dictate message'}
+                aria-pressed={isDictating}
+                title={isDictating ? 'Stop dictation' : 'Dictate with microphone'}
+                data-testid="chat-dictate-btn"
+                className={`p-2.5 rounded-xl shrink-0 transition-colors cursor-pointer ${
+                  isDictating
+                    ? 'bg-rose-600 hover:bg-rose-700 text-white shadow-sm ring-2 ring-rose-500/35'
+                    : 'border border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-secondary)] hover:text-indigo-600 dark:hover:text-indigo-400 hover:border-indigo-400'
+                }`}
+              >
+                {isDictating ? (
+                  <MicOff className="w-5 h-5" />
+                ) : (
+                  <Mic className="w-5 h-5" />
+                )}
+              </button>
+            )}
             {isStreaming ? (
               <button
                 type="button"

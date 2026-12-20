@@ -312,6 +312,84 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
     await freshPage.getByTestId('nav-library').click();
     await expect(freshPage.locator('article[data-testid^="epub-card-"]')).toHaveCount(2);
 
+    // 13. Verify Voice Dictation (Mic Icon) — live interim transcript, append to existing draft, Done & Cancel rollback
+    await freshPage.addInitScript(() => {
+      class MockBrowserSpeechRecognition {
+        continuous = false;
+        interimResults = false;
+        lang = '';
+        maxAlternatives = 1;
+        onstart: (() => void) | null = null;
+        onend: (() => void) | null = null;
+        onresult: ((e: unknown) => void) | null = null;
+        onerror: ((e: unknown) => void) | null = null;
+        constructor() {
+          (window as unknown as Record<string, unknown>).__mockSpeechRec = this;
+        }
+        start() {
+          this.onstart?.();
+        }
+        stop() {
+          this.onend?.();
+        }
+        abort() {
+          this.onend?.();
+        }
+      }
+      (window as unknown as Record<string, unknown>).SpeechRecognition = MockBrowserSpeechRecognition;
+    });
+
+    await freshPage.reload();
+    await freshPage.getByTestId('nav-new-chat').click();
+    await expect(freshPage.getByTestId('chat-dictate-btn')).toBeVisible();
+
+    // Type prefix, start dictation, emit partial + final speech, click Done, verify merged draft
+    await freshPage.getByTestId('chat-composer-input').fill('Prefix note:');
+    await freshPage.getByTestId('chat-dictate-btn').click();
+    await expect(freshPage.getByTestId('dictation-status-bar')).toBeVisible();
+
+    await freshPage.evaluate(() => {
+      const rec = (window as unknown as Record<string, any>).__mockSpeechRec;
+      rec.onresult({
+        resultIndex: 0,
+        results: { length: 1, 0: { isFinal: false, length: 1, 0: { transcript: 'explain quantum' } } },
+      });
+    });
+    await expect(freshPage.getByTestId('dictation-live-preview')).toContainText('explain quantum');
+    await expect(freshPage.getByTestId('chat-composer-input')).toHaveValue('Prefix note: explain quantum');
+
+    await freshPage.evaluate(() => {
+      const rec = (window as unknown as Record<string, any>).__mockSpeechRec;
+      rec.onresult({
+        resultIndex: 0,
+        results: {
+          length: 1,
+          0: { isFinal: true, length: 1, 0: { transcript: 'explain quantum entanglement simply' } },
+        },
+      });
+    });
+    await freshPage.getByTestId('dictation-done-btn').click();
+    await expect(freshPage.getByTestId('dictation-status-bar')).toBeHidden();
+    await expect(freshPage.getByTestId('chat-composer-input')).toHaveValue(
+      'Prefix note: explain quantum entanglement simply',
+    );
+
+    // Start second dictation and click Cancel -> confirms pre-dictation draft is restored cleanly!
+    await freshPage.getByTestId('chat-dictate-btn').click();
+    await expect(freshPage.getByTestId('dictation-status-bar')).toBeVisible();
+    await freshPage.evaluate(() => {
+      const rec = (window as unknown as Record<string, any>).__mockSpeechRec;
+      rec.onresult({
+        resultIndex: 0,
+        results: { length: 1, 0: { isFinal: false, length: 1, 0: { transcript: 'accidental noise' } } },
+      });
+    });
+    await freshPage.getByTestId('dictation-cancel-btn').click();
+    await expect(freshPage.getByTestId('dictation-status-bar')).toBeHidden();
+    await expect(freshPage.getByTestId('chat-composer-input')).toHaveValue(
+      'Prefix note: explain quantum entanglement simply',
+    );
+
     await freshPage.close();
   });
 });
