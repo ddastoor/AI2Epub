@@ -586,6 +586,79 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
     await freshPage.getByTestId('custom-persona-save-btn').click();
     await expect(freshPage.getByTestId('settings-personas-section')).toContainText('E2E Editor Persona');
 
+    // 18. Verify v2.1.0 Ebook Publishing Pro Suite:
+    //     Starred Highlights Only curation, Book Polish, Key Takeaways Appendix, Interactive E-Ink Preview,
+    //     Remembered Last Edition Settings, Multi-Conversation Anthology EPUB & Batch EPUB ZIP Export!
+    await freshPage.getByTestId('nav-conversations').click();
+    await freshPage.getByTestId('archive-filter-all').click();
+    await freshPage.getByText('SSH Tunnelling').first().click();
+
+    await freshPage.getByTestId('export-epub-btn').click();
+    await expect(freshPage.getByTestId('epub-turn-curation-section')).toBeVisible();
+    await freshPage.getByTestId('epub-author-input').fill('Dastoor Pro Press');
+    await freshPage.getByTestId('epub-cover-botanical_ink').click();
+    await freshPage.getByTestId('epub-curate-starred').click();
+    await freshPage.getByTestId('epub-toggle-book-polish').check();
+    await freshPage.getByTestId('epub-appendix-offline-btn').click();
+    await expect(freshPage.getByTestId('epub-appendix-textarea')).toBeVisible();
+    await freshPage.getByTestId('epub-edition-name-input').fill('Starred Pro Edition');
+    await freshPage.getByTestId('epub-generate-submit-btn').click();
+    await expect(freshPage.getByTestId('epub-created-success')).toBeVisible();
+
+    // Verify Interactive E-Ink Preview Simulator controls inside success screen
+    await expect(freshPage.getByTestId('epub-eink-preview')).toBeVisible();
+    await freshPage.getByTestId('preview-device-kobo').click();
+    await freshPage.getByTestId('preview-theme-sepia').click();
+    await freshPage.getByTestId('preview-theme-dark').click();
+
+    const dlProPromise = freshPage.waitForEvent('download');
+    await freshPage.getByTestId('epub-download-btn').click();
+    const dlPro = await dlProPromise;
+    const dlProPath = path.join(os.tmpdir(), `e2e-pro-${Date.now()}.epub`);
+    await dlPro.saveAs(dlProPath);
+    assertValidEpubWithEpubCheck(dlProPath);
+    await freshPage.getByTestId('epub-modal-close').click();
+
+    // Verify Remembered Last Edition Settings pre-filled Author & Book Polish on next Export open
+    await freshPage.getByTestId('export-epub-btn').click();
+    await expect(freshPage.getByTestId('epub-author-input')).toHaveValue('Dastoor Pro Press');
+    await expect(freshPage.getByTestId('epub-toggle-book-polish')).toBeChecked();
+    await freshPage.getByTestId('epub-modal-close').click();
+
+    // Multi-Conversation Anthology / Omnibus EPUB Builder from Archive Select Mode
+    await freshPage.getByTestId('nav-conversations').click();
+    await freshPage.getByTestId('archive-select-mode-btn').click();
+    await freshPage.getByText(/Select All/).click();
+    await expect(freshPage.getByTestId('archive-anthology-epub-btn')).toBeEnabled();
+    await freshPage.getByTestId('archive-anthology-epub-btn').click();
+    await expect(freshPage.getByTestId('epub-customizer-modal')).toBeVisible();
+    await freshPage.getByTestId('epub-book-title-input').fill('Master Omnibus Volume');
+    await freshPage.getByTestId('epub-generate-submit-btn').click();
+    await expect(freshPage.getByTestId('epub-created-success')).toBeVisible();
+
+    const dlAnthPromise = freshPage.waitForEvent('download');
+    await freshPage.getByTestId('epub-download-btn').click();
+    const dlAnth = await dlAnthPromise;
+    const dlAnthPath = path.join(os.tmpdir(), `e2e-anthology-${Date.now()}.epub`);
+    await dlAnth.saveAs(dlAnthPath);
+    assertValidEpubWithEpubCheck(dlAnthPath);
+
+    // Go to EPUB Library -> verify Anthology badge, Live Library Preview Modal & Batch ZIP Export
+    await freshPage.getByTestId('epub-goto-library-btn').click();
+    await expect(freshPage.getByTestId('epub-card-anthology-badge').first()).toBeVisible();
+    await freshPage.locator('[data-testid^="library-preview-"]').first().click();
+    await expect(freshPage.getByTestId('library-preview-modal')).toBeVisible();
+    await expect(freshPage.getByTestId('preview-eink-viewport')).toBeVisible();
+    await freshPage.getByTestId('library-preview-close').click();
+
+    // Batch Multi-EPUB ZIP Export
+    await freshPage.getByTestId('library-select-mode-btn').click();
+    await freshPage.getByText(/Select All/).click();
+    const zipDlPromise = freshPage.waitForEvent('download');
+    await freshPage.getByTestId('library-batch-zip-btn').click();
+    const zipDl = await zipDlPromise;
+    expect(zipDl.suggestedFilename()).toMatch(/\.zip$/);
+
     await freshPage.close();
   });
 });

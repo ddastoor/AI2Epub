@@ -14,6 +14,10 @@ import {
   type OrganizedChapter,
 } from '@/core/epub/chapter-organizer';
 import {
+  curateMessagesForEpub,
+  polishAssistantMarkdownForBook,
+} from '@/core/epub/book-polish';
+import {
   generateCoverPng,
   xmlEscape,
   type RenderedVisualAsset,
@@ -33,6 +37,7 @@ export function createDefaultEpubSettings(
   conversation: Conversation,
   authorName: string,
   existingEditionCount: number,
+  rememberedSettings?: Partial<EpubExportSettings>,
 ): EpubExportSettings {
   const nextNumber = existingEditionCount + 1;
   return {
@@ -40,19 +45,27 @@ export function createDefaultEpubSettings(
     editionDescription: '',
     bookTitle: conversation.title || 'AI Conversation',
     subtitle: '',
-    author: authorName || 'Personal Knowledge Archive',
-    language: 'en',
-    chapterMode: 'qa_chapters',
-    includeUserQuestions: true,
-    includeTimestamps: true,
-    includeProviderMetadata: true,
-    includeReasoningSummaries: false,
-    includeToc: true,
-    fontSizeScale: 1.0,
-    fontFamily: 'reader_default',
-    lineHeight: 1.6,
-    coverTemplate: 'editorial_classic',
-    showChapterNumbers: true,
+    author: rememberedSettings?.author || authorName || 'Personal Knowledge Archive',
+    language: rememberedSettings?.language || 'en',
+    chapterMode: rememberedSettings?.chapterMode || 'qa_chapters',
+    includeUserQuestions: rememberedSettings?.includeUserQuestions ?? true,
+    includeTimestamps: rememberedSettings?.includeTimestamps ?? true,
+    includeProviderMetadata: rememberedSettings?.includeProviderMetadata ?? true,
+    includeReasoningSummaries: rememberedSettings?.includeReasoningSummaries ?? false,
+    includeToc: rememberedSettings?.includeToc ?? true,
+    fontSizeScale: rememberedSettings?.fontSizeScale ?? 1.0,
+    fontFamily: rememberedSettings?.fontFamily || 'reader_default',
+    lineHeight: rememberedSettings?.lineHeight ?? 1.6,
+    coverTemplate:
+      rememberedSettings?.coverTemplate && rememberedSettings.coverTemplate !== 'custom_image'
+        ? rememberedSettings.coverTemplate
+        : 'editorial_classic',
+    showChapterNumbers: rememberedSettings?.showChapterNumbers ?? true,
+    skipErroredTurns: rememberedSettings?.skipErroredTurns ?? false,
+    bookPolishMode: rememberedSettings?.bookPolishMode ?? false,
+    starredOnly: false,
+    includeAiAppendix: false,
+    aiAppendixMarkdown: '',
   };
 }
 
@@ -66,6 +79,15 @@ export async function generateValidatedEpub(
   allPersistedMessages: ChatMessage[],
   rawSettings: EpubExportSettings,
 ): Promise<GeneratedEpubArtifact> {
+  const curatedMessages = curateMessagesForEpub(allPersistedMessages, rawSettings);
+  if (curatedMessages.length === 0) {
+    throw new Error(
+      rawSettings.starredOnly
+        ? 'No starred messages found in this conversation. Star at least one message first or switch back to All Turns.'
+        : 'No eligible messages selected for EPUB export. Select at least one message to generate an ebook.',
+    );
+  }
+
   const settings: EpubExportSettings = {
     ...rawSettings,
     bookTitle: rawSettings.bookTitle?.trim() || conversation.title?.trim() || 'AI Conversation',
@@ -75,6 +97,108 @@ export async function generateValidatedEpub(
       ? rawSettings.language.trim()
       : 'en',
   };
+
+  // Organize curated persisted conversation chronologically
+  const chapters = organizeConversationIntoChapters(curatedMessages, settings.chapterMode, {
+    bookTitle: settings.bookTitle,
+    includeUserQuestions: settings.includeUserQuestions,
+    customChapterBreaks: settings.customChapterBreaks,
+  });
+
+  return assembleValidatedEpubPackage({
+    primaryConversation: conversation,
+    sourceConversations: [conversation],
+    allEligibleMessages: curatedMessages,
+    chapters,
+    settings,
+    isAnthology: false,
+  });
+}
+
+/**
+ * Compiles multiple persisted conversations into ONE unified, standards-compliant EPUB 3.3
+ * Anthology / Omnibus ebook. Each conversation becomes its own chapter section with unified TOC.
+ */
+export async function generateAnthologyEpub(
+  sources: Array<{ conversation: Conversation; messages: ChatMessage[] }>,
+  rawSettings: EpubExportSettings,
+): Promise<GeneratedEpubArtifact> {
+  if (sources.length === 0) {
+    throw new Error('Select at least one conversation to build an Anthology EPUB.');
+  }
+
+  const primaryConversation = sources[0].conversation;
+  const settings: EpubExportSettings = {
+    ...rawSettings,
+    bookTitle:
+      rawSettings.bookTitle?.trim() ||
+      `AI Knowledge Anthology (${sources.length} Discussions)`,
+    editionName: rawSettings.editionName?.trim() || 'Anthology Edition',
+    author: rawSettings.author?.trim() || 'Personal Knowledge Archive',
+    language: /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/.test((rawSettings.language || '').trim())
+      ? rawSettings.language.trim()
+      : 'en',
+  };
+
+  const chapters: OrganizedChapter[] = [];
+  const allEligibleMessages: ChatMessage[] = [];
+  const includedConversations: Conversation[] = [];
+
+  for (const src of sources) {
+    const curated = curateMessagesForEpub(src.messages, {
+      ...settings,
+      includedMessageIds: undefined,
+    });
+    const visible = settings.includeUserQuestions
+      ? curated
+      : curated.filter((m) => m.role === 'assistant');
+    if (visible.length === 0) continue;
+
+    includedConversations.push(src.conversation);
+    allEligibleMessages.push(...visible);
+
+    const idx = chapters.length + 1;
+    const padded = String(idx).padStart(3, '0');
+    chapters.push({
+      index: idx,
+      id: `chapter-${padded}`,
+      filename: `chapters/chapter-${padded}.xhtml`,
+      title: src.conversation.title || `Discussion ${idx}`,
+      messages: visible,
+    });
+  }
+
+  if (chapters.length === 0) {
+    throw new Error('Selected conversations contain no exportable messages for the Anthology EPUB.');
+  }
+
+  return assembleValidatedEpubPackage({
+    primaryConversation,
+    sourceConversations: includedConversations,
+    allEligibleMessages,
+    chapters,
+    settings,
+    isAnthology: true,
+  });
+}
+
+async function assembleValidatedEpubPackage(opts: {
+  primaryConversation: Conversation;
+  sourceConversations: Conversation[];
+  allEligibleMessages: ChatMessage[];
+  chapters: OrganizedChapter[];
+  settings: EpubExportSettings;
+  isAnthology: boolean;
+}): Promise<GeneratedEpubArtifact> {
+  const {
+    primaryConversation,
+    sourceConversations,
+    allEligibleMessages,
+    chapters,
+    settings,
+    isAnthology,
+  } = opts;
+
   const enc = new TextEncoder();
   const editionId = createId('epub');
   const rawUuid =
@@ -90,13 +214,6 @@ export async function generateValidatedEpub(
   const modifiedIso = createdIso.replace(/\.\d{3}Z$/, 'Z');
   const pubDate = createdIso.slice(0, 10);
 
-  // Organize full persisted conversation chronologically
-  const chapters = organizeConversationIntoChapters(allPersistedMessages, settings.chapterMode, {
-    bookTitle: settings.bookTitle,
-    includeUserQuestions: settings.includeUserQuestions,
-    customChapterBreaks: settings.customChapterBreaks,
-  });
-
   // Collect visual assets (math SVGs, fallback diagrams, wide tables) across all chapters
   const assetCounter = { next: 0 };
   const visualAssets: RenderedVisualAsset[] = [];
@@ -109,7 +226,11 @@ export async function generateValidatedEpub(
     for (const msg of chapter.messages) {
       expectedMessageIds.push(msg.id);
       const isUser = msg.role === 'user';
-      const compiled = compileMarkdownToEpubXhtml(msg.rawMarkdown, assetCounter);
+      const effectiveMarkdown =
+        !isUser && settings.bookPolishMode
+          ? polishAssistantMarkdownForBook(msg.rawMarkdown)
+          : msg.rawMarkdown;
+      const compiled = compileMarkdownToEpubXhtml(effectiveMarkdown, assetCounter);
       visualAssets.push(...compiled.assets);
 
       const metaParts: string[] = [];
@@ -161,8 +282,9 @@ export async function generateValidatedEpub(
       );
     }
 
+    const chapterLabelPrefix = isAnthology ? `Part ${chapter.index}` : `Chapter ${chapter.index}`;
     const chapterHeading = settings.showChapterNumbers && chapters.length > 1
-      ? `<p class="chapter-number">Chapter ${chapter.index}</p><h1 class="chapter-title">${xmlEscape(chapter.title)}</h1>`
+      ? `<p class="chapter-number">${chapterLabelPrefix}</p><h1 class="chapter-title">${xmlEscape(chapter.title)}</h1>`
       : `<h1 class="chapter-title">${xmlEscape(chapter.title)}</h1>`;
 
     const bodyHtml = `<article class="chapter-article">${chapterHeading}\n${turnBlocks.join('\n')}\n</article>`;
@@ -174,6 +296,32 @@ export async function generateValidatedEpub(
     });
 
     compiledChapters.push({ chapter, xhtml: fullChapterXhtml, bodyHtml });
+  }
+
+  // Optional Non-Destructive Back-Matter Appendix (Key Takeaways & Glossary)
+  const finalChapters: OrganizedChapter[] = [...chapters];
+  if (settings.includeAiAppendix && settings.aiAppendixMarkdown?.trim()) {
+    const appendixCompiled = compileMarkdownToEpubXhtml(
+      settings.aiAppendixMarkdown.trim(),
+      assetCounter,
+    );
+    visualAssets.push(...appendixCompiled.assets);
+    const appendixChapter: OrganizedChapter = {
+      index: finalChapters.length + 1,
+      id: 'appendix-takeaways',
+      filename: 'chapters/appendix.xhtml',
+      title: 'Appendix: Key Takeaways & Glossary',
+      messages: [],
+    };
+    const appendixBody = `<article class="chapter-article"><p class="chapter-number">Appendix</p><h1 class="chapter-title">Key Takeaways &amp; Glossary</h1><div class="turn-body">${appendixCompiled.xhtmlFragment}</div></article>`;
+    const appendixXhtml = wrapXhtmlDocument({
+      title: appendixChapter.title,
+      language: settings.language || 'en',
+      cssHref: '../styles/ebook.css',
+      body: appendixBody,
+    });
+    finalChapters.push(appendixChapter);
+    compiledChapters.push({ chapter: appendixChapter, xhtml: appendixXhtml, bodyHtml: appendixBody });
   }
 
   // Generate 1600x2400 (or pure-JS fallback in Node) PNG cover
@@ -200,7 +348,7 @@ export async function generateValidatedEpub(
   // Title page XHTML
   const providerSummary = Array.from(
     new Set(
-      allPersistedMessages
+      allEligibleMessages
         .filter((m) => m.role === 'assistant' && (m.modelDisplayNameSnapshot || m.modelId))
         .map((m) => {
           const p = m.providerId ? PROVIDERS[m.providerId]?.shortName : '';
@@ -218,8 +366,11 @@ export async function generateValidatedEpub(
     `<hr class="tp-rule" />`,
     `<dl class="tp-meta">`,
     `<dt>Published</dt><dd>${xmlEscape(pubDate)}</dd>`,
+    isAnthology
+      ? `<dt>Collected Discussions</dt><dd>${sourceConversations.length} conversations</dd>`
+      : '',
     `<dt>Messages Included</dt><dd>${expectedMessageIds.length}</dd>`,
-    `<dt>Chapters</dt><dd>${chapters.length}</dd>`,
+    `<dt>Chapters</dt><dd>${finalChapters.length}</dd>`,
     providerSummary.length > 0 && settings.includeProviderMetadata
       ? `<dt>AI Models Featured</dt><dd>${xmlEscape(providerSummary.join(', '))}</dd>`
       : '',
@@ -241,10 +392,10 @@ export async function generateValidatedEpub(
   });
 
   // EPUB 3 Navigation Document (nav.xhtml)
-  const navXhtml = buildNavXhtml(settings, chapters);
+  const navXhtml = buildNavXhtml(settings, finalChapters, isAnthology);
 
   // EPUB 2 Compatibility NCX (toc.ncx) for broad Kobo / legacy reader support
-  const tocNcx = buildTocNcx(bookUuid, settings, chapters);
+  const tocNcx = buildTocNcx(bookUuid, settings, finalChapters, isAnthology);
 
   // EPUB 3 Package Document (content.opf)
   const contentOpf = buildContentOpf({
@@ -252,7 +403,7 @@ export async function generateValidatedEpub(
     settings,
     pubDate,
     modifiedIso,
-    chapters,
+    chapters: finalChapters,
     visualAssets,
   });
 
@@ -297,7 +448,7 @@ export async function generateValidatedEpub(
   // Mandatory pre-save validation before reporting success!
   const validation = validateEpubBinary(epubBytes, {
     expectedMessageIds,
-    expectedMinimumChapters: chapters.length,
+    expectedMinimumChapters: finalChapters.length,
   });
 
   if (!validation.valid) {
@@ -309,15 +460,19 @@ export async function generateValidatedEpub(
   const fileSha256 = await sha256Hex(epubBytes);
   const edition: EpubEdition = {
     id: editionId,
-    conversationId: conversation.id,
-    conversationTitleSnapshot: conversation.title,
+    conversationId: primaryConversation.id,
+    sourceConversationIds: isAnthology ? sourceConversations.map((c) => c.id) : undefined,
+    isAnthology: isAnthology || undefined,
+    conversationTitleSnapshot: isAnthology
+      ? `Anthology (${sourceConversations.length} chats): ${sourceConversations.map((c) => c.title).slice(0, 3).join(', ')}`
+      : primaryConversation.title,
     editionName: settings.editionName.trim() || 'Edition',
     editionDescription: settings.editionDescription?.trim() || undefined,
-    bookTitle: settings.bookTitle.trim() || conversation.title,
+    bookTitle: settings.bookTitle.trim() || primaryConversation.title,
     subtitle: settings.subtitle?.trim() || undefined,
     author: settings.author.trim() || 'Personal Knowledge Archive',
     messageCountSnapshot: expectedMessageIds.length,
-    chapterCount: chapters.length,
+    chapterCount: finalChapters.length,
     fileSha256,
     fileSizeBytes: epubBytes.byteLength,
     coverDataUrl: cover.dataUrl,
@@ -330,7 +485,10 @@ export async function generateValidatedEpub(
   const previewHtmlPages: Array<{ title: string; html: string }> = [
     { title: 'Title Page', html: `<style>${cssContent}</style>${titlePageBody}` },
     ...compiledChapters.map((c) => ({
-      title: `Ch. ${c.chapter.index}: ${c.chapter.title}`,
+      title:
+        c.chapter.id === 'appendix-takeaways'
+          ? c.chapter.title
+          : `${isAnthology ? 'Pt.' : 'Ch.'} ${c.chapter.index}: ${c.chapter.title}`,
       html: `<style>${cssContent}</style>${c.bodyHtml}`,
     })),
   ];
@@ -364,13 +522,27 @@ ${opts.body}
 `;
 }
 
-function buildNavXhtml(settings: EpubExportSettings, chapters: OrganizedChapter[]): string {
+function formatTocChapterLabel(
+  ch: OrganizedChapter,
+  settings: EpubExportSettings,
+  totalChapters: number,
+  isAnthology: boolean,
+): string {
+  if (ch.id === 'appendix-takeaways') return ch.title;
+  if (settings.showChapterNumbers && totalChapters > 1) {
+    return `${isAnthology ? 'Part' : 'Chapter'} ${ch.index}: ${ch.title}`;
+  }
+  return ch.title;
+}
+
+function buildNavXhtml(
+  settings: EpubExportSettings,
+  chapters: OrganizedChapter[],
+  isAnthology = false,
+): string {
   const chapterLis = chapters
     .map((ch) => {
-      const label =
-        settings.showChapterNumbers && chapters.length > 1
-          ? `Chapter ${ch.index}: ${ch.title}`
-          : ch.title;
+      const label = formatTocChapterLabel(ch, settings, chapters.length, isAnthology);
       return `      <li><a href="${xmlEscape(ch.filename)}">${xmlEscape(label)}</a></li>`;
     })
     .join('\n');
@@ -404,6 +576,7 @@ function buildTocNcx(
   bookUuid: string,
   settings: EpubExportSettings,
   chapters: OrganizedChapter[],
+  isAnthology = false,
 ): string {
   let playOrder = 1;
   const navPoints: string[] = [
@@ -414,10 +587,7 @@ function buildTocNcx(
   ];
 
   for (const ch of chapters) {
-    const label =
-      settings.showChapterNumbers && chapters.length > 1
-        ? `Chapter ${ch.index}: ${ch.title}`
-        : ch.title;
+    const label = formatTocChapterLabel(ch, settings, chapters.length, isAnthology);
     navPoints.push(
       `    <navPoint id="navPoint-${ch.id}" playOrder="${playOrder++}">
       <navLabel><text>${xmlEscape(label)}</text></navLabel>

@@ -6,8 +6,11 @@ import path from 'node:path';
 import { chromium } from '@playwright/test';
 import {
   createDefaultEpubSettings,
+  generateAnthologyEpub,
   generateValidatedEpub,
 } from '@/core/epub/epub-generator';
+import { buildOfflineAppendixMarkdown } from '@/core/epub/book-polish';
+import { extractPreviewPagesFromEpubBytes } from '@/ui/epub/EpubEinkPreview';
 import { validateEpubBinary } from '@/core/epub/epub-validator';
 import { readZipArchive } from '@/core/epub/zip-writer';
 import type { ChatMessage, Conversation } from '@/core/types';
@@ -770,5 +773,170 @@ describe('Universal EPUB 3 Standards Compliance & Cross-Reader Compatibility Sui
     expect(checkRes.ok, `EPUBCheck failed:\n${checkRes.output}`).toBe(true);
     expect(checkRes.output).not.toMatch(/\bERROR\(/);
     expect(checkRes.output).not.toMatch(/\bWARNING\(/);
+  });
+
+  it('validates v2.1.0 Pro features (Book Polish, Starred Curation, Key Takeaways Appendix & Multi-Conversation Anthology EPUB) with W3C EPUBCheck', async () => {
+    const ts = '2026-12-20T11:30:00.000Z';
+    const convA: Conversation = {
+      id: 'anth_a',
+      title: 'SSH Tunnelling Field Guide',
+      activeProviderId: 'gemini',
+      activeModelId: 'gemini-3-flash-preview',
+      messageCount: 3,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    const msgsA: ChatMessage[] = [
+      {
+        id: 'aa1',
+        conversationId: convA.id,
+        sequenceIndex: 0,
+        role: 'user',
+        rawMarkdown: 'Explain local SSH port forwarding.',
+        status: 'complete',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      {
+        id: 'aa2',
+        conversationId: convA.id,
+        sequenceIndex: 1,
+        role: 'assistant',
+        providerId: 'gemini',
+        modelId: 'gemini-3-flash-preview',
+        isStarred: true,
+        rawMarkdown: [
+          'Sure! Here is a clear breakdown of SSH port forwarding:',
+          '',
+          '## Local Forwarding',
+          '',
+          '- **Local Tunnel**: Binds a local port and forwards traffic securely through the SSH bastion.',
+          '',
+          'Let me know if you would like more examples!',
+        ].join('\n'),
+        status: 'complete',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      {
+        id: 'aa3',
+        conversationId: convA.id,
+        sequenceIndex: 2,
+        role: 'assistant',
+        providerId: 'gemini',
+        modelId: 'gemini-3-flash-preview',
+        rawMarkdown: '',
+        status: 'error',
+        errorDetails: 'Simulated timeout',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+    ];
+
+    const convB: Conversation = {
+      id: 'anth_b',
+      title: 'Zero-Trust WireGuard Mesh',
+      activeProviderId: 'claude',
+      activeModelId: 'claude-sonnet-4-6',
+      messageCount: 2,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    const msgsB: ChatMessage[] = [
+      {
+        id: 'bb1',
+        conversationId: convB.id,
+        sequenceIndex: 0,
+        role: 'user',
+        rawMarkdown: 'How does WireGuard simplify VPN routing?',
+        status: 'complete',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      {
+        id: 'bb2',
+        conversationId: convB.id,
+        sequenceIndex: 1,
+        role: 'assistant',
+        providerId: 'claude',
+        modelId: 'claude-sonnet-4-6',
+        rawMarkdown: [
+          'Of course! Below is a concise overview:',
+          '',
+          '## Cryptokey Routing',
+          '',
+          '- **Cryptokey Routing**: Associates each peer public key directly with allowed IP subnets.',
+          '',
+          'Feel free to ask if you have any further questions!',
+        ].join('\n'),
+        status: 'complete',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+    ];
+
+    // 1. Test Single-Conversation Starred Only + Book Polish + Appendix
+    const appendixMd = buildOfflineAppendixMarkdown('SSH Field Guide', msgsA);
+    const starredArtifact = await generateValidatedEpub(convA, msgsA, {
+      ...createDefaultEpubSettings(convA, 'Pro QA', 0),
+      starredOnly: true,
+      bookPolishMode: true,
+      includeAiAppendix: true,
+      aiAppendixMarkdown: appendixMd,
+    });
+    expect(starredArtifact.validation.valid).toBe(true);
+    expect(starredArtifact.edition.messageCountSnapshot).toBe(2); // paired question + starred reply; error skipped!
+    const starredEntries = readZipArchive(starredArtifact.epubBytes);
+    const dec = new TextDecoder('utf-8');
+    const ch1 = dec.decode(starredEntries.find((e) => e.path === 'OEBPS/chapters/chapter-001.xhtml')!.data);
+    expect(ch1).not.toContain('Sure! Here is');
+    expect(ch1).not.toContain('Let me know if');
+    expect(ch1).toContain('Local Forwarding');
+    const appendixEntry = starredEntries.find((e) => e.path === 'OEBPS/chapters/appendix.xhtml');
+    expect(appendixEntry).toBeDefined();
+    expect(dec.decode(appendixEntry!.data)).toContain('Local Tunnel');
+
+    const starredPath = path.join(outDir, 'pro-starred-polish-appendix.epub');
+    fs.writeFileSync(starredPath, starredArtifact.epubBytes);
+    const starredCheck = runEpubCheck(starredPath);
+    expect(starredCheck.ok, `EPUBCheck failed on Pro EPUB:\n${starredCheck.output}`).toBe(true);
+    expect(starredCheck.output).not.toMatch(/\bERROR\(/);
+    expect(starredCheck.output).not.toMatch(/\bWARNING\(/);
+
+    // 2. Test Multi-Conversation Anthology / Omnibus EPUB + Appendix + Preview Unpacker
+    const anthAppendix = buildOfflineAppendixMarkdown('Networking Omnibus', [...msgsA, ...msgsB]);
+    const anthology = await generateAnthologyEpub(
+      [
+        { conversation: convA, messages: msgsA },
+        { conversation: convB, messages: msgsB },
+      ],
+      {
+        ...createDefaultEpubSettings(convA, 'Pro QA', 0),
+        bookTitle: 'Networking Omnibus',
+        editionName: 'Volume 1',
+        bookPolishMode: true,
+        includeAiAppendix: true,
+        aiAppendixMarkdown: anthAppendix,
+      },
+    );
+    expect(anthology.validation.valid).toBe(true);
+    expect(anthology.edition.isAnthology).toBe(true);
+    expect(anthology.edition.sourceConversationIds).toEqual(['anth_a', 'anth_b']);
+    expect(anthology.edition.chapterCount).toBe(3); // Part 1 + Part 2 + Appendix
+    expect(anthology.edition.messageCountSnapshot).toBe(4); // errored aa3 skipped cleanly
+
+    const anthPath = path.join(outDir, 'pro-anthology-omnibus.epub');
+    fs.writeFileSync(anthPath, anthology.epubBytes);
+    const anthCheck = runEpubCheck(anthPath);
+    expect(anthCheck.ok, `EPUBCheck failed on Anthology EPUB:\n${anthCheck.output}`).toBe(true);
+    expect(anthCheck.output).not.toMatch(/\bERROR\(/);
+    expect(anthCheck.output).not.toMatch(/\bWARNING\(/);
+
+    // Verify Interactive E-Ink Preview unpacker extracts every section cleanly from real saved EPUB binary
+    const unpackedPages = extractPreviewPagesFromEpubBytes(anthology.epubBytes);
+    expect(unpackedPages.length).toBeGreaterThanOrEqual(5);
+    expect(unpackedPages.some((p) => p.title.includes('SSH Tunnelling Field Guide'))).toBe(true);
+    expect(unpackedPages.some((p) => p.title.includes('Zero-Trust WireGuard Mesh'))).toBe(true);
+    expect(unpackedPages.some((p) => p.title.includes('Appendix'))).toBe(true);
   });
 });

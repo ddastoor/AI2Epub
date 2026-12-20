@@ -279,6 +279,18 @@ export interface EpubExportSettings {
   coverTemplate: EpubCoverTemplate;
   customCoverDataUrl?: string;
   showChapterNumbers: boolean;
+  /** Optional explicit subset of message IDs to include (non-destructive turn curation) */
+  includedMessageIds?: string[];
+  /** Export only starred highlights (and paired prompts when includeUserQuestions is true) */
+  starredOnly?: boolean;
+  /** Skip errored/empty assistant turns in the compiled ebook only */
+  skipErroredTurns?: boolean;
+  /** Non-destructive Book Polish: skips errored turns & strips AI chat filler openers/closers */
+  bookPolishMode?: boolean;
+  /** Append a non-destructive Key Takeaways & Glossary appendix chapter at the back of the ebook */
+  includeAiAppendix?: boolean;
+  /** Markdown content for the optional back-matter Appendix chapter */
+  aiAppendixMarkdown?: string;
 }
 
 export interface EpubValidationSummary {
@@ -292,6 +304,9 @@ export interface EpubValidationSummary {
 export interface EpubEdition {
   id: string;
   conversationId: string;
+  /** For multi-conversation anthology / omnibus EPUBs, all included source conversation IDs */
+  sourceConversationIds?: string[];
+  isAnthology?: boolean;
   conversationTitleSnapshot: string;
   editionName: string;
   editionDescription?: string;

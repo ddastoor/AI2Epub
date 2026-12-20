@@ -3,6 +3,7 @@ import {
   BookOpen,
   CheckSquare,
   Download,
+  Layers,
   Tag,
   MessageSquare,
   Pencil,
@@ -40,6 +41,7 @@ export const ConversationsView: React.FC = () => {
     deleteConversation,
     deleteConversations,
     openEpubCustomizer,
+    openAnthologyEpubCustomizer,
     pushToast,
     reloadAllData,
   } = useApp();
@@ -323,16 +325,38 @@ export const ConversationsView: React.FC = () => {
                 {selectedIds.size} selected
               </span>
             </div>
-            <button
-              type="button"
-              disabled={selectedIds.size === 0}
-              onClick={() => setConfirmBulkDelete(true)}
-              data-testid="archive-bulk-delete-btn"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-semibold cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Delete Selected ({selectedIds.size})</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={selectedIds.size < 2}
+                onClick={() => {
+                  const orderedIds = filteredResults
+                    .filter((c) => selectedIds.has(c.id))
+                    .map((c) => c.id);
+                  openAnthologyEpubCustomizer(orderedIds);
+                }}
+                data-testid="archive-anthology-epub-btn"
+                title={
+                  selectedIds.size < 2
+                    ? 'Select 2 or more conversations to compile into a single Anthology EPUB'
+                    : 'Compile selected conversations into one unified EPUB 3 ebook'
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-semibold cursor-pointer"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Compile Anthology EPUB ({selectedIds.size})</span>
+              </button>
+              <button
+                type="button"
+                disabled={selectedIds.size === 0}
+                onClick={() => setConfirmBulkDelete(true)}
+                data-testid="archive-bulk-delete-btn"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-semibold cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete Selected ({selectedIds.size})</span>
+              </button>
+            </div>
           </div>
         )}
 

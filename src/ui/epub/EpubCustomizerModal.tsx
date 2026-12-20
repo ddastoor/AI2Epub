@@ -2,12 +2,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   ExternalLink,
   Eye,
+  Filter,
+  Layers,
   Share2,
   Sparkles,
+  Star,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react';
 import type {
@@ -23,10 +29,13 @@ import {
   createDefaultEpubSettings,
   type GeneratedEpubArtifact,
 } from '@/core/epub/epub-generator';
+import { buildOfflineAppendixMarkdown } from '@/core/epub/book-polish';
+import { generateAiAppendixMarkdown } from '@/core/epub/ai-appendix-generator';
 import { suggestChapterBreaksWithAi } from '@/core/chat/ai-chapter-planner';
 import { useApp } from '@/core/store/AppContext';
 import { getPlatformServices } from '@/platform';
 import { formatBytes } from '@/core/utils/ids';
+import { EpubEinkPreview } from '@/ui/epub/EpubEinkPreview';
 
 const COVER_TEMPLATES: Array<{ id: EpubCoverTemplate; label: string; swatch: string }> = [
   { id: 'editorial_classic', label: 'Editorial Classic', swatch: 'bg-[#f8f5ef] border-indigo-600' },
@@ -38,6 +47,7 @@ const COVER_TEMPLATES: Array<{ id: EpubCoverTemplate; label: string; swatch: str
 export const EpubCustomizerModal: React.FC = () => {
   const {
     epubModalConversationId,
+    epubModalAnthologyIds,
     closeEpubCustomizer,
     preferences,
     accounts,
@@ -45,54 +55,129 @@ export const EpubCustomizerModal: React.FC = () => {
     activeModel,
     isAndroidNative,
     createEpubEdition,
+    createAnthologyEpubEdition,
     deliverEdition,
     pushToast,
     setActiveNav,
   } = useApp();
 
+  const isAnthologyMode = epubModalAnthologyIds.length >= 2;
+
   const [conversation, setConversation] = useState<Conversation | null>(null);
+  const [anthologyConversations, setAnthologyConversations] = useState<Conversation[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [settings, setSettings] = useState<EpubExportSettings | null>(null);
   const [chapterBreaks, setChapterBreaks] = useState<ChapterBreakSpec[]>([]);
+  const [selectedTurnIds, setSelectedTurnIds] = useState<Set<string>>(new Set());
+  const [turnCurationOpen, setTurnCurationOpen] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [aiSplitting, setAiSplitting] = useState(false);
+  const [generatingAppendix, setGeneratingAppendix] = useState(false);
   const [createdArtifact, setCreatedArtifact] = useState<GeneratedEpubArtifact | null>(null);
-  const [previewIndex, setPreviewIndex] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (!epubModalConversationId) {
       setConversation(null);
+      setAnthologyConversations([]);
       setMessages([]);
       setSettings(null);
       setCreatedArtifact(null);
       setErrorMsg(null);
+      setTurnCurationOpen(false);
       return;
     }
 
     let alive = true;
     const { storage } = getPlatformServices();
-    Promise.all([
-      storage.getConversation(epubModalConversationId),
-      storage.getMessages(epubModalConversationId),
-      storage.listEditions(epubModalConversationId),
-    ]).then(([conv, msgs, existingEds]) => {
-      if (!alive || !conv) return;
-      setConversation(conv);
-      setMessages(msgs);
-      setSettings(createDefaultEpubSettings(conv, preferences.defaultAuthorName, existingEds.length));
-      setChapterBreaks(computeAutoLogicalChapterBreaks(msgs));
-      setCreatedArtifact(null);
-      setErrorMsg(null);
-    });
+
+    if (epubModalAnthologyIds.length >= 2) {
+      Promise.all(
+        epubModalAnthologyIds.map(async (id) => {
+          const [conv, msgs] = await Promise.all([
+            storage.getConversation(id),
+            storage.getMessages(id),
+          ]);
+          return conv ? { conv, msgs } : null;
+        }),
+      ).then((items) => {
+        if (!alive) return;
+        const valid = items.filter(
+          (x): x is { conv: Conversation; msgs: ChatMessage[] } => x !== null,
+        );
+        if (valid.length === 0) return;
+        setConversation(valid[0].conv);
+        setAnthologyConversations(valid.map((v) => v.conv));
+        const allMsgs = valid.flatMap((v) => v.msgs);
+        setMessages(allMsgs);
+        setSelectedTurnIds(new Set(allMsgs.map((m) => m.id)));
+        const defaults = createDefaultEpubSettings(
+          valid[0].conv,
+          preferences.defaultAuthorName,
+          0,
+          preferences.lastEpubSettings,
+        );
+        setSettings({
+          ...defaults,
+          bookTitle: `Collected Discussions (${valid.length} Topics)`,
+          editionName: 'Anthology Edition',
+          subtitle: valid
+            .slice(0, 3)
+            .map((v) => v.conv.title)
+            .join(' · '),
+        });
+        setChapterBreaks([]);
+        setCreatedArtifact(null);
+        setErrorMsg(null);
+      });
+    } else {
+      Promise.all([
+        storage.getConversation(epubModalConversationId),
+        storage.getMessages(epubModalConversationId),
+        storage.listEditions(epubModalConversationId),
+      ]).then(([conv, msgs, existingEds]) => {
+        if (!alive || !conv) return;
+        setConversation(conv);
+        setAnthologyConversations([]);
+        setMessages(msgs);
+        setSelectedTurnIds(new Set(msgs.map((m) => m.id)));
+        setSettings(
+          createDefaultEpubSettings(
+            conv,
+            preferences.defaultAuthorName,
+            existingEds.length,
+            preferences.lastEpubSettings,
+          ),
+        );
+        setChapterBreaks(computeAutoLogicalChapterBreaks(msgs));
+        setCreatedArtifact(null);
+        setErrorMsg(null);
+      });
+    }
+
     return () => {
       alive = false;
     };
-  }, [epubModalConversationId, preferences.defaultAuthorName]);
+  }, [
+    epubModalConversationId,
+    epubModalAnthologyIds,
+    preferences.defaultAuthorName,
+    preferences.lastEpubSettings,
+  ]);
 
   const activeAccount = useMemo(
     () => accounts.find((a) => a.id === activeAccountId) ?? accounts[0],
     [accounts, activeAccountId],
+  );
+
+  const starredMessages = useMemo(
+    () => messages.filter((m) => Boolean(m.isStarred)),
+    [messages],
+  );
+
+  const erroredMessagesCount = useMemo(
+    () => messages.filter((m) => m.status === 'error' || !m.rawMarkdown.trim()).length,
+    [messages],
   );
 
   if (!epubModalConversationId || !conversation || !settings) {
@@ -112,7 +197,6 @@ export const EpubCustomizerModal: React.FC = () => {
     const reader = new FileReader();
     reader.onload = () => {
       const dataUrl = String(reader.result || '');
-      // Normalize uploaded cover image to PNG via Canvas if possible
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
@@ -175,17 +259,119 @@ export const EpubCustomizerModal: React.FC = () => {
     }
   };
 
+  const handleGenerateAppendix = async (mode: 'ai' | 'offline') => {
+    const selectedMsgs = messages.filter((m) => selectedTurnIds.has(m.id));
+    if (mode === 'offline') {
+      const md = buildOfflineAppendixMarkdown(settings.bookTitle, selectedMsgs);
+      setSettings((prev) =>
+        prev ? { ...prev, includeAiAppendix: true, aiAppendixMarkdown: md } : prev,
+      );
+      pushToast({
+        kind: 'success',
+        title: 'Offline Key Takeaways & Glossary ready',
+        detail: 'You can edit the appendix Markdown below before generating the EPUB.',
+      });
+      return;
+    }
+
+    if (!activeAccount || !activeModel) {
+      const md = buildOfflineAppendixMarkdown(settings.bookTitle, selectedMsgs);
+      setSettings((prev) =>
+        prev ? { ...prev, includeAiAppendix: true, aiAppendixMarkdown: md } : prev,
+      );
+      pushToast({
+        kind: 'info',
+        title: 'Generated offline appendix (no active API key)',
+        detail: 'Configure an API key to synthesize an AI-written Key Takeaways & Glossary.',
+      });
+      return;
+    }
+
+    const { vault } = getPlatformServices();
+    const rawKey = await vault.getSecret(activeAccount.credentialRef);
+    if (!rawKey) {
+      pushToast({ kind: 'warning', title: 'Unlock or configure your API key first' });
+      return;
+    }
+
+    setGeneratingAppendix(true);
+    try {
+      const md = await generateAiAppendixMarkdown({
+        bookTitle: settings.bookTitle,
+        messages: selectedMsgs,
+        account: activeAccount,
+        apiKey: rawKey,
+        model: activeModel,
+      });
+      setSettings((prev) =>
+        prev ? { ...prev, includeAiAppendix: true, aiAppendixMarkdown: md } : prev,
+      );
+      pushToast({
+        kind: 'success',
+        title: 'AI Key Takeaways & Glossary generated',
+        detail: 'Appended non-destructively at the back of your EPUB.',
+      });
+    } catch (err) {
+      const fallback = buildOfflineAppendixMarkdown(settings.bookTitle, selectedMsgs);
+      setSettings((prev) =>
+        prev ? { ...prev, includeAiAppendix: true, aiAppendixMarkdown: fallback } : prev,
+      );
+      pushToast({
+        kind: 'warning',
+        title: 'Fell back to offline Takeaways & Glossary',
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setGeneratingAppendix(false);
+    }
+  };
+
+  const applyCurationPreset = (preset: 'all' | 'skip_errors' | 'starred') => {
+    if (preset === 'all') {
+      setSelectedTurnIds(new Set(messages.map((m) => m.id)));
+      setSettings((prev) =>
+        prev ? { ...prev, starredOnly: false, skipErroredTurns: false } : prev,
+      );
+      return;
+    }
+    if (preset === 'skip_errors') {
+      const good = messages.filter((m) => m.status !== 'error' && m.rawMarkdown.trim().length > 0);
+      setSelectedTurnIds(new Set(good.map((m) => m.id)));
+      setSettings((prev) =>
+        prev ? { ...prev, starredOnly: false, skipErroredTurns: true } : prev,
+      );
+      return;
+    }
+    // starred preset (includes paired preceding prompt when includeUserQuestions is enabled)
+    const starredSet = new Set<string>();
+    messages.forEach((m, idx) => {
+      if (m.isStarred) {
+        starredSet.add(m.id);
+        if (settings.includeUserQuestions && m.role === 'assistant' && idx > 0 && messages[idx - 1].role === 'user') {
+          starredSet.add(messages[idx - 1].id);
+        }
+      }
+    });
+    setSelectedTurnIds(starredSet);
+    setSettings((prev) => (prev ? { ...prev, starredOnly: true } : prev));
+  };
+
   const handleGenerate = async () => {
     setGenerating(true);
     setErrorMsg(null);
     try {
+      const allSelected = selectedTurnIds.size === messages.length && !settings.starredOnly;
       const finalSettings: EpubExportSettings = {
         ...settings,
-        customChapterBreaks: settings.chapterMode === 'auto_logical' ? chapterBreaks : undefined,
+        customChapterBreaks:
+          !isAnthologyMode && settings.chapterMode === 'auto_logical' ? chapterBreaks : undefined,
+        includedMessageIds:
+          !isAnthologyMode && !allSelected ? Array.from(selectedTurnIds) : undefined,
       };
-      const artifact = await createEpubEdition(conversation.id, finalSettings);
+      const artifact = isAnthologyMode
+        ? await createAnthologyEpubEdition(epubModalAnthologyIds, finalSettings)
+        : await createEpubEdition(conversation.id, finalSettings);
       setCreatedArtifact(artifact);
-      setPreviewIndex(0);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -202,14 +388,21 @@ export const EpubCustomizerModal: React.FC = () => {
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border-subtle)] bg-[var(--surface-elevated)] shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <BookOpen className="w-5 h-5 text-indigo-500 shrink-0" />
+            {isAnthologyMode ? (
+              <Layers className="w-5 h-5 text-indigo-500 shrink-0" />
+            ) : (
+              <BookOpen className="w-5 h-5 text-indigo-500 shrink-0" />
+            )}
             <div className="min-w-0">
               <h2 className="text-sm font-bold truncate">
-                Create Universal EPUB 3 Ebook
+                {isAnthologyMode
+                  ? `Create Anthology / Omnibus EPUB 3 (${anthologyConversations.length} Discussions)`
+                  : 'Create Universal EPUB 3 Ebook'}
               </h2>
               <p className="text-xs text-[var(--text-secondary)] truncate">
-                Source: {conversation.title} · {messages.length} persisted messages · Compatible
-                with Kindle, Kobo &amp; EPUB 3 readers
+                {isAnthologyMode
+                  ? `${anthologyConversations.length} conversations · ${messages.length} total persisted messages · One unified Kindle/Kobo ebook`
+                  : `Source: ${conversation.title} · ${messages.length} persisted messages · Compatible with Kindle, Kobo & EPUB 3 readers`}
               </p>
             </div>
           </div>
@@ -236,7 +429,10 @@ export const EpubCustomizerModal: React.FC = () => {
               <div className="space-y-1.5 flex-1">
                 <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-semibold text-sm">
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>Validated EPUB 3 Created &amp; Saved to EPUB Library</span>
+                  <span>
+                    Validated {createdArtifact.edition.isAnthology ? 'Anthology ' : ''}EPUB 3 Created
+                    &amp; Saved to EPUB Library
+                  </span>
                 </div>
                 <div className="text-base font-bold">{createdArtifact.edition.bookTitle}</div>
                 <div className="text-xs text-[var(--text-secondary)]">
@@ -250,8 +446,8 @@ export const EpubCustomizerModal: React.FC = () => {
                   SHA-256: {createdArtifact.edition.fileSha256.slice(0, 24)}...
                 </div>
                 <p className="text-xs text-[var(--text-secondary)] pt-1">
-                  Your conversation remains open and editable — you can continue chatting anytime
-                  and create future editions without altering this snapshot.
+                  Your source conversation{isAnthologyMode ? 's remain' : ' remains'} open and
+                  editable — future changes will never alter this immutable snapshot.
                 </p>
               </div>
             </div>
@@ -299,32 +495,14 @@ export const EpubCustomizerModal: React.FC = () => {
               </button>
             </div>
 
-            {/* Interactive Preview of Generated Chapters */}
+            {/* Interactive E-Ink Reader Simulator (Kindle / Kobo / Tablet + Light / Sepia / Night) */}
             {createdArtifact.previewHtmlPages.length > 0 && (
               <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold flex items-center gap-1.5">
-                    <Eye className="w-3.5 h-3.5 text-indigo-500" />
-                    <span>Ebook Chapter Preview</span>
-                  </span>
-                  <select
-                    value={previewIndex}
-                    onChange={(e) => setPreviewIndex(Number(e.target.value))}
-                    className="px-2.5 py-1 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs"
-                  >
-                    {createdArtifact.previewHtmlPages.map((p, idx) => (
-                      <option key={idx} value={idx}>
-                        {p.title}
-                      </option>
-                    ))}
-                  </select>
+                <div className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Eye className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>Interactive E-Ink Reader Preview (Kindle / Kobo Simulator)</span>
                 </div>
-                <div
-                  className="rounded-xl border border-[var(--border-subtle)] bg-[#faf9f5] text-[#1c1917] p-5 max-h-72 overflow-y-auto text-sm"
-                  dangerouslySetInnerHTML={{
-                    __html: createdArtifact.previewHtmlPages[previewIndex]?.html || '',
-                  }}
-                />
+                <EpubEinkPreview pages={createdArtifact.previewHtmlPages} compact />
               </div>
             )}
 
@@ -355,6 +533,31 @@ export const EpubCustomizerModal: React.FC = () => {
               {errorMsg && (
                 <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 whitespace-pre-wrap">
                   {errorMsg}
+                </div>
+              )}
+
+              {/* Remembered Settings Badge */}
+              {preferences.lastEpubSettings && (
+                <div className="text-[11px] text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Pre-filled with your last used cover, typography, and publishing preferences.</span>
+                </div>
+              )}
+
+              {/* Anthology Included Discussions List */}
+              {isAnthologyMode && (
+                <div className="p-3 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] space-y-1.5">
+                  <div className="text-xs font-semibold">
+                    Included Discussions ({anthologyConversations.length} Parts in Reading Order)
+                  </div>
+                  <ol className="list-decimal pl-5 text-xs text-[var(--text-secondary)] space-y-0.5">
+                    {anthologyConversations.map((c) => (
+                      <li key={c.id}>
+                        <span className="text-[var(--text-primary)] font-medium">{c.title}</span>{' '}
+                        <span>({c.messageCount} msgs)</span>
+                      </li>
+                    ))}
+                  </ol>
                 </div>
               )}
 
@@ -396,92 +599,206 @@ export const EpubCustomizerModal: React.FC = () => {
                     type="text"
                     value={settings.author}
                     onChange={(e) => updateSetting('author', e.target.value)}
+                    data-testid="epub-author-input"
                     className="w-full px-3 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs"
                   />
                 </div>
               </div>
 
-              {/* Chapter Organization (Options A, B, C) */}
-              <div className="space-y-2.5">
-                <label className="block text-xs font-semibold">Chapter Organization</label>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  {[
-                    {
-                      id: 'continuous' as EpubChapterMode,
-                      title: 'A. Continuous',
-                      desc: 'Entire conversation in one seamless chapter',
-                    },
-                    {
-                      id: 'qa_chapters' as EpubChapterMode,
-                      title: 'B. Q&A Chapters',
-                      desc: 'Each question & response is its own chapter',
-                    },
-                    {
-                      id: 'auto_logical' as EpubChapterMode,
-                      title: 'C. Logical Topics',
-                      desc: 'Automatic topical chapters (100% verbatim)',
-                    },
-                  ].map((opt) => (
+              {/* Selective Turn Curation & Starred Highlights Only (Single Conversation) */}
+              {!isAnthologyMode && (
+                <div
+                  className="p-3.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] space-y-2.5"
+                  data-testid="epub-turn-curation-section"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold flex items-center gap-1.5">
+                      <Filter className="w-3.5 h-3.5 text-indigo-500" />
+                      <span>
+                        Turn Curation ({selectedTurnIds.size} of {messages.length} turns included —
+                        non-destructive)
+                      </span>
+                    </span>
                     <button
-                      key={opt.id}
                       type="button"
-                      data-testid={`epub-chapter-mode-${opt.id}`}
-                      onClick={() => updateSetting('chapterMode', opt.id)}
-                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
-                        settings.chapterMode === opt.id
-                          ? 'bg-indigo-600/12 border-indigo-500 text-[var(--text-primary)]'
-                          : 'bg-[var(--surface-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                      onClick={() => setTurnCurationOpen((v) => !v)}
+                      data-testid="epub-curate-expand-btn"
+                      className="inline-flex items-center gap-1 text-xs text-indigo-600 dark:text-indigo-400 font-medium cursor-pointer"
+                    >
+                      <span>{turnCurationOpen ? 'Hide Turn Picker' : 'Pick Individual Turns'}</span>
+                      {turnCurationOpen ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="epub-curate-all"
+                      onClick={() => applyCurationPreset('all')}
+                      className={`px-2.5 py-1 rounded-full text-xs border cursor-pointer ${
+                        !settings.starredOnly && selectedTurnIds.size === messages.length
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
                       }`}
                     >
-                      <div className="text-xs font-semibold text-[var(--text-primary)]">
-                        {opt.title}
-                      </div>
-                      <div className="text-xs mt-0.5">{opt.desc}</div>
+                      All Turns ({messages.length})
                     </button>
-                  ))}
-                </div>
-
-                {/* Editable Split Preview for Option C */}
-                {settings.chapterMode === 'auto_logical' && (
-                  <div className="p-3 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-medium">
-                        Logical Chapters ({chapterBreaks.length} detected — verbatim messages preserved)
-                      </span>
+                    {erroredMessagesCount > 0 && (
                       <button
                         type="button"
-                        disabled={aiSplitting}
-                        onClick={handleAiSuggestSplits}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 text-xs font-medium cursor-pointer"
+                        data-testid="epub-curate-skip-errors"
+                        onClick={() => applyCurationPreset('skip_errors')}
+                        className={`px-2.5 py-1 rounded-full text-xs border cursor-pointer ${
+                          settings.skipErroredTurns && !settings.starredOnly
+                            ? 'bg-indigo-600 text-white border-indigo-600'
+                            : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                        }`}
                       >
-                        <Sparkles className="w-3 h-3" />
-                        <span>
-                          {aiSplitting ? 'Suggesting...' : 'Suggest Chapter Breaks & Titles with AI'}
-                        </span>
+                        Skip {erroredMessagesCount} Errored
                       </button>
-                    </div>
-                    <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                      {chapterBreaks.map((br, idx) => (
-                        <div key={idx} className="flex items-center gap-2 text-xs">
-                          <span className="text-xs font-mono text-[var(--text-secondary)] w-14 shrink-0">
-                            Msg #{br.startMessageIndex + 1}
-                          </span>
-                          <input
-                            type="text"
-                            value={br.title}
-                            onChange={(e) => {
-                              const next = [...chapterBreaks];
-                              next[idx] = { ...next[idx], title: e.target.value };
-                              setChapterBreaks(next);
-                            }}
-                            className="flex-1 px-2 py-1 rounded bg-[var(--surface-card)] border border-[var(--border-subtle)] text-xs"
-                          />
-                        </div>
-                      ))}
-                    </div>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="epub-curate-starred"
+                      disabled={starredMessages.length === 0}
+                      onClick={() => applyCurationPreset('starred')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs border disabled:opacity-45 cursor-pointer ${
+                        settings.starredOnly
+                          ? 'bg-amber-500 text-white border-amber-500'
+                          : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      <Star className="w-3 h-3" />
+                      <span>Starred Highlights Only ({starredMessages.length})</span>
+                    </button>
                   </div>
-                )}
-              </div>
+
+                  {turnCurationOpen && (
+                    <div className="max-h-44 overflow-y-auto space-y-1 pt-1 border-t border-[var(--border-subtle)]">
+                      {messages.map((m, idx) => {
+                        const checked = selectedTurnIds.has(m.id);
+                        return (
+                          <label
+                            key={m.id}
+                            className="flex items-start gap-2 px-2 py-1.5 rounded-lg hover:bg-[var(--surface-card)] text-xs cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              data-testid={`epub-turn-checkbox-${m.id}`}
+                              onChange={() => {
+                                setSettings((prev) => (prev ? { ...prev, starredOnly: false } : prev));
+                                setSelectedTurnIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(m.id)) next.delete(m.id);
+                                  else next.add(m.id);
+                                  return next;
+                                });
+                              }}
+                              className="mt-0.5 rounded border-slate-400 text-indigo-600"
+                            />
+                            <span className="font-mono text-[11px] text-[var(--text-secondary)] shrink-0">
+                              #{idx + 1} {m.role === 'user' ? 'You' : 'AI'}
+                            </span>
+                            {m.isStarred && <Star className="w-3 h-3 text-amber-500 fill-amber-500 shrink-0 mt-0.5" />}
+                            <span className="truncate text-[var(--text-primary)]">
+                              {m.rawMarkdown.replace(/\s+/g, ' ').slice(0, 95) || '(empty / error)'}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Chapter Organization (Options A, B, C — for single conversation) */}
+              {!isAnthologyMode && (
+                <div className="space-y-2.5">
+                  <label className="block text-xs font-semibold">Chapter Organization</label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {[
+                      {
+                        id: 'continuous' as EpubChapterMode,
+                        title: 'A. Continuous',
+                        desc: 'Entire conversation in one seamless chapter',
+                      },
+                      {
+                        id: 'qa_chapters' as EpubChapterMode,
+                        title: 'B. Q&A Chapters',
+                        desc: 'Each question & response is its own chapter',
+                      },
+                      {
+                        id: 'auto_logical' as EpubChapterMode,
+                        title: 'C. Logical Topics',
+                        desc: 'Automatic topical chapters (100% verbatim)',
+                      },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`epub-chapter-mode-${opt.id}`}
+                        onClick={() => updateSetting('chapterMode', opt.id)}
+                        className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                          settings.chapterMode === opt.id
+                            ? 'bg-indigo-600/12 border-indigo-500 text-[var(--text-primary)]'
+                            : 'bg-[var(--surface-elevated)] border-[var(--border-subtle)] text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold text-[var(--text-primary)]">
+                          {opt.title}
+                        </div>
+                        <div className="text-xs mt-0.5">{opt.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Editable Split Preview for Option C */}
+                  {settings.chapterMode === 'auto_logical' && (
+                    <div className="p-3 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-medium">
+                          Logical Chapters ({chapterBreaks.length} detected — verbatim messages preserved)
+                        </span>
+                        <button
+                          type="button"
+                          disabled={aiSplitting}
+                          onClick={handleAiSuggestSplits}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 text-xs font-medium cursor-pointer"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          <span>
+                            {aiSplitting ? 'Suggesting...' : 'Suggest Chapter Breaks & Titles with AI'}
+                          </span>
+                        </button>
+                      </div>
+                      <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                        {chapterBreaks.map((br, idx) => (
+                          <div key={idx} className="flex items-center gap-2 text-xs">
+                            <span className="text-xs font-mono text-[var(--text-secondary)] w-14 shrink-0">
+                              Msg #{br.startMessageIndex + 1}
+                            </span>
+                            <input
+                              type="text"
+                              value={br.title}
+                              onChange={(e) => {
+                                const next = [...chapterBreaks];
+                                next[idx] = { ...next[idx], title: e.target.value };
+                                setChapterBreaks(next);
+                              }}
+                              className="flex-1 px-2 py-1 rounded bg-[var(--surface-card)] border border-[var(--border-subtle)] text-xs"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Cover Template & Custom Cover Upload */}
               <div className="space-y-2">
@@ -503,6 +820,7 @@ export const EpubCustomizerModal: React.FC = () => {
                     <button
                       key={tpl.id}
                       type="button"
+                      data-testid={`epub-cover-${tpl.id}`}
                       onClick={() => updateSetting('coverTemplate', tpl.id)}
                       className={`flex items-center gap-2 p-2.5 rounded-xl border text-xs cursor-pointer ${
                         settings.coverTemplate === tpl.id
@@ -563,7 +881,7 @@ export const EpubCustomizerModal: React.FC = () => {
                 </div>
               </div>
 
-              {/* Content Toggles */}
+              {/* Content & Book Polish Toggles */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                 {[
                   { key: 'includeUserQuestions' as const, label: 'Include user questions' },
@@ -592,6 +910,87 @@ export const EpubCustomizerModal: React.FC = () => {
                     <span>{opt.label}</span>
                   </label>
                 ))}
+
+                {/* Non-Destructive Book Polish Toggle */}
+                <label className="sm:col-span-2 flex items-start gap-2.5 p-2.5 rounded-xl bg-indigo-500/8 border border-indigo-500/30 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.bookPolishMode)}
+                    data-testid="epub-toggle-book-polish"
+                    onChange={(e) => updateSetting('bookPolishMode', e.target.checked)}
+                    className="mt-0.5 rounded border-indigo-400 text-indigo-600"
+                  />
+                  <div>
+                    <div className="font-semibold text-[var(--text-primary)] flex items-center gap-1">
+                      <Wand2 className="w-3.5 h-3.5 text-indigo-500" />
+                      <span>Book Polish Mode (Non-Destructive)</span>
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)]">
+                      Skips failed/empty turns and trims chatty AI filler openers (&ldquo;Sure! Here
+                      is...&rdquo;) &amp; closers (&ldquo;Let me know if...&rdquo;) inside the ebook only.
+                      Your saved chat stays 100% untouched.
+                    </div>
+                  </div>
+                </label>
+              </div>
+
+              {/* Optional Key Takeaways & Glossary Back-Matter Appendix */}
+              <div
+                className="p-3.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] space-y-2.5"
+                data-testid="epub-appendix-section"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.includeAiAppendix)}
+                      data-testid="epub-toggle-appendix"
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        updateSetting('includeAiAppendix', checked);
+                        if (checked && !settings.aiAppendixMarkdown?.trim()) {
+                          const selectedMsgs = messages.filter((m) => selectedTurnIds.has(m.id));
+                          updateSetting(
+                            'aiAppendixMarkdown',
+                            buildOfflineAppendixMarkdown(settings.bookTitle, selectedMsgs),
+                          );
+                        }
+                      }}
+                      className="rounded border-slate-400 text-indigo-600"
+                    />
+                    <span>Append &ldquo;Key Takeaways &amp; Glossary&rdquo; Appendix Chapter</span>
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleGenerateAppendix('offline')}
+                      data-testid="epub-appendix-offline-btn"
+                      className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] text-xs font-medium cursor-pointer"
+                    >
+                      Quick Offline Extract
+                    </button>
+                    <button
+                      type="button"
+                      disabled={generatingAppendix}
+                      onClick={() => handleGenerateAppendix('ai')}
+                      data-testid="epub-appendix-ai-btn"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600/15 text-indigo-700 dark:text-indigo-300 text-xs font-medium disabled:opacity-50 cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>{generatingAppendix ? 'Generating...' : 'Generate with AI'}</span>
+                    </button>
+                  </div>
+                </div>
+                {settings.includeAiAppendix && (
+                  <textarea
+                    rows={5}
+                    value={settings.aiAppendixMarkdown || ''}
+                    onChange={(e) => updateSetting('aiAppendixMarkdown', e.target.value)}
+                    data-testid="epub-appendix-textarea"
+                    placeholder="## Key Takeaways&#10;- ...&#10;&#10;## Glossary&#10;- **Term**: Definition"
+                    className="w-full px-3 py-2 rounded-lg bg-[var(--surface-card)] border border-[var(--border-subtle)] text-xs font-mono"
+                  />
+                )}
               </div>
             </div>
 
@@ -616,7 +1015,13 @@ export const EpubCustomizerModal: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                 >
                   <BookOpen className="w-4 h-4" />
-                  <span>{generating ? 'Generating & Validating...' : 'Create & Validate EPUB'}</span>
+                  <span>
+                    {generating
+                      ? 'Generating & Validating...'
+                      : isAnthologyMode
+                        ? 'Compile & Validate Anthology EPUB'
+                        : 'Create & Validate EPUB'}
+                  </span>
                 </button>
               </div>
             </div>

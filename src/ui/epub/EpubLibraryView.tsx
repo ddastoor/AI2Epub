@@ -1,19 +1,27 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Archive,
   BookOpen,
   CheckCircle2,
+  CheckSquare,
   Download,
   ExternalLink,
+  Eye,
   HelpCircle,
+  Layers,
   MessageSquare,
   Pencil,
   Plus,
   Share2,
+  Square,
   Trash2,
 } from 'lucide-react';
+import type { EpubEdition } from '@/core/types';
 import { useApp } from '@/core/store/AppContext';
-import { formatBytes, formatRelativeDate } from '@/core/utils/ids';
+import { formatBytes, formatRelativeDate, sanitizeFilename } from '@/core/utils/ids';
 import { AMAZON_SEND_TO_KINDLE_URL } from '@/platform/web/web-delivery';
+import { buildZipArchive, type ZipInputEntry } from '@/core/epub/zip-writer';
+import { EpubLibraryPreviewModal } from '@/ui/epub/EpubEinkPreview';
 
 export const EpubLibraryView: React.FC = () => {
   const {
@@ -21,10 +29,12 @@ export const EpubLibraryView: React.FC = () => {
     conversations,
     isAndroidNative,
     deliverEdition,
+    getEditionBytes,
     renameEdition,
     deleteEdition,
     openConversation,
     openEpubCustomizer,
+    pushToast,
   } = useApp();
 
   const [filterConversationId, setFilterConversationId] = useState<string>('');
@@ -32,6 +42,17 @@ export const EpubLibraryView: React.FC = () => {
   const [editBookTitle, setEditBookTitle] = useState('');
   const [editEditionName, setEditEditionName] = useState('');
   const [showTransferGuide, setShowTransferGuide] = useState(false);
+
+  // Interactive E-Ink Reader Preview Modal state
+  const [previewState, setPreviewState] = useState<{
+    edition: EpubEdition;
+    bytes: Uint8Array;
+  } | null>(null);
+
+  // Batch Multi-EPUB ZIP Export Selection Mode
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchExporting, setBatchExporting] = useState(false);
 
   const visibleEditions = useMemo(() => {
     if (!filterConversationId) return editions;
@@ -45,6 +66,84 @@ export const EpubLibraryView: React.FC = () => {
     }
     return map;
   }, [editions]);
+
+  const handleOpenPreview = async (ed: EpubEdition) => {
+    const bytes = await getEditionBytes(ed);
+    if (!bytes) {
+      pushToast({ kind: 'error', title: 'EPUB binary file not found in local storage.' });
+      return;
+    }
+    setPreviewState({ edition: ed, bytes });
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleBatchExport = async () => {
+    const chosen = visibleEditions.filter((e) => selectedIds.has(e.id));
+    if (chosen.length === 0) return;
+
+    setBatchExporting(true);
+    try {
+      if (isAndroidNative) {
+        let saved = 0;
+        for (const ed of chosen) {
+          const res = await deliverEdition(ed.id, 'download');
+          if (res.success) saved++;
+        }
+        pushToast({
+          kind: 'success',
+          title: `Saved ${saved} of ${chosen.length} EPUBs to device`,
+          detail: 'All selected ebooks are ready for Kindle, Kobo, or USB transfer.',
+        });
+      } else {
+        const entries: ZipInputEntry[] = [];
+        const usedNames = new Set<string>();
+        for (const ed of chosen) {
+          const bytes = await getEditionBytes(ed);
+          if (!bytes) continue;
+          const base = sanitizeFilename(`${ed.bookTitle}-${ed.editionName}`);
+          let fname = `${base}.epub`;
+          let counter = 2;
+          while (usedNames.has(fname)) {
+            fname = `${base}-${counter++}.epub`;
+          }
+          usedNames.add(fname);
+          entries.push({ path: fname, data: bytes, store: true });
+        }
+        if (entries.length === 0) {
+          pushToast({ kind: 'warning', title: 'No EPUB files available to bundle.' });
+          return;
+        }
+        const zipBytes = buildZipArchive(entries, false);
+        const blob = new Blob([zipBytes as unknown as BlobPart], { type: 'application/zip' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `AI-to-EPUB-Bundle-${new Date().toISOString().slice(0, 10)}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10_000);
+
+        pushToast({
+          kind: 'success',
+          title: `Exported ${entries.length} EPUB${entries.length === 1 ? '' : 's'} as ZIP`,
+          detail: 'Unzip to transfer straight to Kobo USB, Calibre, or Send to Kindle.',
+        });
+      }
+      setSelectionMode(false);
+      setSelectedIds(new Set());
+    } finally {
+      setBatchExporting(false);
+    }
+  };
 
   return (
     <div className="h-full overflow-y-auto px-4 sm:px-6 py-6">
@@ -67,6 +166,24 @@ export const EpubLibraryView: React.FC = () => {
                 Show All Editions
               </button>
             )}
+            {visibleEditions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectionMode((v) => !v);
+                  setSelectedIds(new Set());
+                }}
+                data-testid="library-select-mode-btn"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium cursor-pointer ${
+                  selectionMode
+                    ? 'bg-indigo-600 text-white border-indigo-600'
+                    : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-indigo-400'
+                }`}
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>{selectionMode ? 'Done Selecting' : 'Batch Export'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowTransferGuide((v) => !v)}
@@ -77,6 +194,49 @@ export const EpubLibraryView: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Batch Multi-EPUB Export Bar */}
+        {selectionMode && visibleEditions.length > 0 && (
+          <div
+            data-testid="library-bulk-bar"
+            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-[var(--surface-card)] border border-indigo-500/40 text-xs"
+          >
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedIds.size === visibleEditions.length) {
+                    setSelectedIds(new Set());
+                  } else {
+                    setSelectedIds(new Set(visibleEditions.map((e) => e.id)));
+                  }
+                }}
+                className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+              >
+                {selectedIds.size === visibleEditions.length
+                  ? 'Clear All'
+                  : `Select All (${visibleEditions.length})`}
+              </button>
+              <span className="text-[var(--text-secondary)]">{selectedIds.size} selected</span>
+            </div>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0 || batchExporting}
+              onClick={handleBatchExport}
+              data-testid="library-batch-zip-btn"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-semibold cursor-pointer"
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>
+                {batchExporting
+                  ? 'Bundling...'
+                  : isAndroidNative
+                    ? `Save Selected to Device (${selectedIds.size})`
+                    : `Download Selected as ZIP (${selectedIds.size})`}
+              </span>
+            </button>
+          </div>
+        )}
 
         {/* Universal Kindle / Kobo / E-Reader Transfer Guide */}
         {showTransferGuide && (
@@ -128,14 +288,28 @@ export const EpubLibraryView: React.FC = () => {
               const sourceExists = conversations.some((c) => c.id === ed.conversationId);
               const siblingCount = editionCountsByConv.get(ed.conversationId) ?? 1;
               const isEditing = editingId === ed.id;
+              const isSelected = selectedIds.has(ed.id);
 
               return (
                 <article
                   key={ed.id}
                   data-testid={`epub-card-${ed.id}`}
-                  className="rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-4 flex flex-col gap-3.5 shadow-xs"
+                  className={`rounded-2xl bg-[var(--surface-card)] border p-4 flex flex-col gap-3.5 shadow-xs ${
+                    isSelected ? 'border-indigo-500 ring-1 ring-indigo-500/40' : 'border-[var(--border-subtle)]'
+                  }`}
                 >
                   <div className="flex gap-3.5">
+                    {selectionMode && (
+                      <button
+                        type="button"
+                        onClick={() => toggleSelect(ed.id)}
+                        data-testid={`library-select-${ed.id}`}
+                        className="self-start mt-1 text-indigo-600 dark:text-indigo-400 cursor-pointer shrink-0"
+                        aria-label={`Select ${ed.bookTitle}`}
+                      >
+                        {isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />}
+                      </button>
+                    )}
                     <img
                       src={ed.coverDataUrl}
                       alt={`${ed.bookTitle} cover`}
@@ -184,13 +358,24 @@ export const EpubLibraryView: React.FC = () => {
                             <h3 className="font-bold text-sm leading-snug break-words" data-testid="epub-card-title">
                               {ed.bookTitle}
                             </h3>
-                            <span
-                              title="Passed structural, XHTML, manifest, link & message completeness validation"
-                              className="inline-flex items-center gap-0.5 text-xs px-1.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 shrink-0"
-                            >
-                              <CheckCircle2 className="w-2.5 h-2.5" />
-                              EPUB 3
-                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {ed.isAnthology && (
+                                <span
+                                  data-testid="epub-card-anthology-badge"
+                                  className="inline-flex items-center gap-0.5 text-[11px] px-1.5 py-0.5 rounded-full bg-indigo-500/12 text-indigo-700 dark:text-indigo-300"
+                                >
+                                  <Layers className="w-2.5 h-2.5" />
+                                  Anthology
+                                </span>
+                              )}
+                              <span
+                                title="Passed structural, XHTML, manifest, link & message completeness validation"
+                                className="inline-flex items-center gap-0.5 text-xs px-1.5 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                              >
+                                <CheckCircle2 className="w-2.5 h-2.5" />
+                                EPUB 3
+                              </span>
+                            </div>
                           </div>
                           <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400" data-testid="epub-card-edition">
                             {ed.editionName}
@@ -213,8 +398,18 @@ export const EpubLibraryView: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Primary Delivery Actions */}
+                  {/* Primary Delivery & Preview Actions */}
                   <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--border-subtle)]">
+                    <button
+                      type="button"
+                      data-testid={`library-preview-${ed.id}`}
+                      onClick={() => handleOpenPreview(ed)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 text-xs font-medium cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Preview</span>
+                    </button>
+
                     <button
                       type="button"
                       data-testid={`library-download-${ed.id}`}
@@ -316,6 +511,16 @@ export const EpubLibraryView: React.FC = () => {
           </div>
         )}
       </div>
+
+      {/* Interactive E-Ink Reader Simulator Modal */}
+      {previewState && (
+        <EpubLibraryPreviewModal
+          bookTitle={previewState.edition.bookTitle}
+          editionName={previewState.edition.editionName}
+          epubBytes={previewState.bytes}
+          onClose={() => setPreviewState(null)}
+        />
+      )}
     </div>
   );
 };

@@ -257,6 +257,8 @@ class Ai2EpubAndroidE2ETest {
                                 edition: {
                                   id: 'aed_2',
                                   conversationId: convId,
+                                  sourceConversationIds: [convId, 'conv_extra_2'],
+                                  isAnthology: true,
                                   conversationTitleSnapshot: 'Android Persistence Discussion',
                                   editionName: 'Updated Discussion',
                                   bookTitle: 'Android Test Book',
@@ -266,7 +268,7 @@ class Ai2EpubAndroidE2ETest {
                                   fileSha256: 'sha2',
                                   fileSizeBytes: 34,
                                   coverDataUrl: '',
-                                  settings: {},
+                                  settings: { bookPolishMode: true },
                                   binaryStorageKey: 'bin_aed_2',
                                   validationSummary: { valid: true, errors: [], warnings: [], messageCountVerified: 4, checkedAt: '2026-12-20T00:02:00.000Z' },
                                   createdAt: '2026-12-20T00:02:00.000Z'
@@ -353,6 +355,7 @@ class Ai2EpubAndroidE2ETest {
                                 editionsPreservedAfterDelete: editionsAfterDelete.items.length === 2,
                                 dictationPluginResponded: typeof dictationAvail.available === 'boolean' && typeof dictationAvail.engine === 'string',
                                 productivityFieldsPersisted: !!(convReadback.item && convReadback.item.isPinned === true && convReadback.item.personaId === 'book_author' && msgsRes.items[1].isStarred === true),
+                                anthologyFieldsPersisted: !!(editionsList.items.some(function(e) { return e.id === 'aed_2' && e.isAnthology === true && e.sourceConversationIds && e.sourceConversationIds.length === 2; })),
                                 accountDiscoveredModelsPersisted: !!(savedLiveAcct && savedLiveAcct.discoveredModelIds && savedLiveAcct.discoveredModelIds.length === 2 && savedLiveAcct.discoveredRawModelNames && savedLiveAcct.discoveredRawModelNames.length === 3 && savedLiveAcct.unavailableModelIds && savedLiveAcct.unavailableModelIds.length === 1 && savedLiveAcct.userBudgetLimitUsd === 25 && savedLiveAcct.localUsageStats && savedLiveAcct.localUsageStats.totalRequests === 2)
                               });
                             } catch (e) {
@@ -393,6 +396,7 @@ class Ai2EpubAndroidE2ETest {
             assertTrue("EPUB preservation after delete failed: $resultJson", resultJson.contains("\\\"editionsPreservedAfterDelete\\\":true"))
             assertTrue("Native VoiceDictation plugin bridge check failed: $resultJson", resultJson.contains("\\\"dictationPluginResponded\\\":true"))
             assertTrue("Android SQLite v2.0.0 productivity fields check failed: $resultJson", resultJson.contains("\\\"productivityFieldsPersisted\\\":true"))
+            assertTrue("Android SQLite v2.1.0 anthology fields check failed: $resultJson", resultJson.contains("\\\"anthologyFieldsPersisted\\\":true"))
             assertTrue("Android SQLite discoveredModelIds persistence check failed: $resultJson", resultJson.contains("\\\"accountDiscoveredModelsPersisted\\\":true"))
         }
 

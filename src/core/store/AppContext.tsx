@@ -39,7 +39,11 @@ import {
   prepareMessagesForApi,
   type ContextAssessment,
 } from '@/core/chat/context-manager';
-import { generateValidatedEpub, type GeneratedEpubArtifact } from '@/core/epub/epub-generator';
+import {
+  generateAnthologyEpub,
+  generateValidatedEpub,
+  type GeneratedEpubArtifact,
+} from '@/core/epub/epub-generator';
 import { createId, maskApiKey, nowIso } from '@/core/utils/ids';
 import { getPlatformServices } from '@/platform';
 import type {
@@ -202,10 +206,16 @@ interface AppContextValue {
   // EPUB Library & Delivery
   editions: EpubEdition[];
   epubModalConversationId: string | null;
+  epubModalAnthologyIds: string[];
   openEpubCustomizer: (conversationId: string) => void;
+  openAnthologyEpubCustomizer: (conversationIds: string[]) => void;
   closeEpubCustomizer: () => void;
   createEpubEdition: (
     conversationId: string,
+    settings: EpubExportSettings,
+  ) => Promise<GeneratedEpubArtifact>;
+  createAnthologyEpubEdition: (
+    conversationIds: string[],
     settings: EpubExportSettings,
   ) => Promise<GeneratedEpubArtifact>;
   renameEdition: (editionId: string, editionName: string, bookTitle: string) => Promise<void>;
@@ -259,6 +269,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [syncingAccountIds, setSyncingAccountIds] = useState<string[]>([]);
   const autoSyncedAccountIdsRef = useRef<Set<string>>(new Set());
   const [epubModalConversationId, setEpubModalConversationId] = useState<string | null>(null);
+  const [epubModalAnthologyIds, setEpubModalAnthologyIds] = useState<string[]>([]);
   const [activePersonaId, setActivePersonaId] = useState<string>('balanced');
   const [readerMode, setReaderMode] = useState<boolean>(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
@@ -2355,12 +2366,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // EPUB Library & Edition Operations
   const openEpubCustomizer = useCallback((conversationId: string) => {
+    setEpubModalAnthologyIds([]);
     setEpubModalConversationId(conversationId);
+  }, []);
+
+  const openAnthologyEpubCustomizer = useCallback((conversationIds: string[]) => {
+    if (conversationIds.length === 0) return;
+    setEpubModalAnthologyIds(conversationIds);
+    setEpubModalConversationId(conversationIds[0]);
   }, []);
 
   const closeEpubCustomizer = useCallback(() => {
     setEpubModalConversationId(null);
+    setEpubModalAnthologyIds([]);
   }, []);
+
+  const rememberPublishingDefaults = useCallback(
+    async (settings: EpubExportSettings) => {
+      const remembered: Partial<EpubExportSettings> = {
+        author: settings.author,
+        language: settings.language,
+        chapterMode: settings.chapterMode,
+        includeUserQuestions: settings.includeUserQuestions,
+        includeTimestamps: settings.includeTimestamps,
+        includeProviderMetadata: settings.includeProviderMetadata,
+        includeReasoningSummaries: settings.includeReasoningSummaries,
+        includeToc: settings.includeToc,
+        fontSizeScale: settings.fontSizeScale,
+        fontFamily: settings.fontFamily,
+        lineHeight: settings.lineHeight,
+        coverTemplate: settings.coverTemplate === 'custom_image' ? 'editorial_classic' : settings.coverTemplate,
+        showChapterNumbers: settings.showChapterNumbers,
+        skipErroredTurns: settings.skipErroredTurns,
+        bookPolishMode: settings.bookPolishMode,
+      };
+      await updatePreferences({ lastEpubSettings: remembered });
+    },
+    [updatePreferences],
+  );
 
   const createEpubEdition = useCallback(
     async (
@@ -2382,6 +2425,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const artifact = await generateValidatedEpub(conv, allMsgs, settings);
       await storage.saveEdition(artifact.edition, artifact.epubBytes);
       setEditions(await storage.listEditions());
+      await rememberPublishingDefaults(settings);
       await refreshStorageStats();
 
       pushToast({
@@ -2391,7 +2435,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       return artifact;
     },
-    [storage, refreshStorageStats, pushToast],
+    [storage, rememberPublishingDefaults, refreshStorageStats, pushToast],
+  );
+
+  const createAnthologyEpubEdition = useCallback(
+    async (
+      conversationIds: string[],
+      settings: EpubExportSettings,
+    ): Promise<GeneratedEpubArtifact> => {
+      const loaded = await Promise.all(
+        conversationIds.map(async (id) => {
+          const [conversation, messages] = await Promise.all([
+            storage.getConversation(id),
+            storage.getMessages(id),
+          ]);
+          return conversation && messages.length > 0 ? { conversation, messages } : null;
+        }),
+      );
+      const validSources = loaded.filter(
+        (x): x is { conversation: Conversation; messages: ChatMessage[] } => x !== null,
+      );
+      if (validSources.length === 0) {
+        throw new Error('Selected conversations have no messages to compile into an Anthology EPUB.');
+      }
+
+      const artifact = await generateAnthologyEpub(validSources, settings);
+      await storage.saveEdition(artifact.edition, artifact.epubBytes);
+      setEditions(await storage.listEditions());
+      await rememberPublishingDefaults(settings);
+      await refreshStorageStats();
+
+      pushToast({
+        kind: 'success',
+        title: `Created Anthology EPUB "${artifact.edition.bookTitle}"`,
+        detail: `Compiled ${validSources.length} conversations (${artifact.edition.messageCountSnapshot} messages) into one validated EPUB 3.`,
+      });
+      return artifact;
+    },
+    [storage, rememberPublishingDefaults, refreshStorageStats, pushToast],
   );
 
   const renameEdition = useCallback(
@@ -2538,9 +2619,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     generateAiContextSummary,
     editions,
     epubModalConversationId,
+    epubModalAnthologyIds,
     openEpubCustomizer,
+    openAnthologyEpubCustomizer,
     closeEpubCustomizer,
     createEpubEdition,
+    createAnthologyEpubEdition,
     renameEdition,
     deleteEdition,
     deliverEdition,
