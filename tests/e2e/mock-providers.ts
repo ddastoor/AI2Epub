@@ -114,7 +114,7 @@ export async function installMockProviderRoutes(page: Page): Promise<MockRouterC
             content: {
               parts: [
                 {
-                  text: `### Gemini Response\n\nReceived thinkingConfig: \`${summaryLabel}\`.\n\n| Feature | Status |\n| --- | --- |\n| Streaming | Active |\n| Formula | $E = mc^2$ |\n\n\`\`\`ts\nexport const ok = true;\n\`\`\``,
+                  text: `### Gemini Response\n\nReceived thinkingConfig: \`${summaryLabel}\`.  \nSecond line after hard break.\n\n---\n\n| Feature | Status |\n| --- | --- |\n| Streaming | Active |\n| Formula | $E = mc^2$ |\n\n\`\`\`ts\nexport const ok = true;\n\`\`\``,
                 },
               ],
             },

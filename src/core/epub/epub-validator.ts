@@ -288,7 +288,18 @@ function validateXmlWellFormed(xmlText: string, filePath: string, errors: string
   while ((match = tagRegex.exec(stripped)) !== null) {
     const isClosing = match[1] === '/';
     const tagName = match[2];
+    const attrsText = match[3] || '';
     const isSelfClosing = match[4] === '/';
+
+    // Catch stray '/' outside attribute quotes inside opening/self-closing tags (e.g. malformed `<hr / />`)
+    const attrsWithoutQuotedStrings = attrsText.replace(/"[^"]*"|'[^']*'/g, '');
+    if (attrsWithoutQuotedStrings.includes('/')) {
+      errors.push(
+        `XML syntax error in "${filePath}": unexpected "/" inside <${tagName}> tag attributes.`,
+      );
+      return;
+    }
+
     if (isSelfClosing) continue;
     if (!isClosing) {
       stack.push(tagName);

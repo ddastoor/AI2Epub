@@ -23,6 +23,7 @@ import {
 } from '@/core/models/capability-registry';
 import { useApp } from '@/core/store/AppContext';
 import { ModelThinkingSelector } from '@/ui/chat/ModelThinkingSelector';
+import { ConfirmDialog } from '@/ui/common/ConfirmDialog';
 
 const MessageMarkdownBody: React.FC<{ markdown: string }> = React.memo(({ markdown }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -299,6 +300,7 @@ export const ChatView: React.FC = () => {
     editAndResendUserMessage,
     deleteSingleMessage,
     renameConversation,
+    deleteConversation,
     openEpubCustomizer,
     updateContextStrategy,
     generateAiContextSummary,
@@ -309,6 +311,7 @@ export const ChatView: React.FC = () => {
   const [draft, setDraft] = useState('');
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
+  const [confirmDeleteActive, setConfirmDeleteActive] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
   const scrollEndRef = useRef<HTMLDivElement>(null);
 
@@ -427,6 +430,16 @@ export const ChatView: React.FC = () => {
                 <span className="text-xs opacity-75">
                   · {activeMessages.length} message{activeMessages.length === 1 ? '' : 's'} saved automatically
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteActive(true)}
+                  aria-label="Delete this conversation"
+                  data-testid="chat-delete-conv-btn"
+                  className="inline-flex items-center gap-1 ml-auto px-2 py-1 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Chat</span>
+                </button>
               </>
             )}
           </div>
@@ -584,6 +597,25 @@ export const ChatView: React.FC = () => {
           </div>
         </form>
       </div>
+      <ConfirmDialog
+        open={confirmDeleteActive && Boolean(activeConversation)}
+        title="Delete This Conversation?"
+        description={
+          activeConversation
+            ? `Permanently delete "${activeConversation.title}" and all ${activeMessages.length} message${activeMessages.length === 1 ? '' : 's'}?`
+            : ''
+        }
+        note="Any EPUB editions previously generated from this conversation remain preserved independently in your EPUB Library."
+        confirmLabel="Delete Conversation"
+        onCancel={() => setConfirmDeleteActive(false)}
+        onConfirm={async () => {
+          const targetId = activeConversation?.id;
+          setConfirmDeleteActive(false);
+          if (targetId) {
+            await deleteConversation(targetId);
+          }
+        }}
+      />
     </div>
   );
 };

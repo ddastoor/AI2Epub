@@ -1,9 +1,11 @@
 import { test, expect } from '@playwright/test';
+import { installMockProviderRoutes } from './mock-providers';
 
 test.describe('Responsive Mobile Layout, Dynamic Phone Typography & UI Font Size Setting', () => {
   test('renders mobile bottom navigation, scales font dynamically with phone size, persists user UI font scale, and avoids horizontal overflow', async ({
     page,
   }) => {
+    await installMockProviderRoutes(page);
     await page.goto('./');
 
     // Mobile header & bottom tabs visible
@@ -37,6 +39,30 @@ test.describe('Responsive Mobile Layout, Dynamic Phone Typography & UI Font Size
     // 3. Navigate via mobile bottom tabs
     await page.getByTestId('mobile-tab-accounts').click();
     await expect(page.getByTestId('account-form')).toBeVisible();
+
+    // Add a mocked Gemini key, create a chat on phone, and verify deleting it via mobile drawer
+    await page.getByTestId('account-label-input').fill('Mobile Test Key');
+    await page.getByTestId('account-apikey-input').fill('AIza-mobile-test-key');
+    await page.getByTestId('account-save-btn').click();
+
+    await page.getByTestId('mobile-tab-chat').click();
+    await page.getByTestId('chat-composer-input').fill('Mobile conversation to delete');
+    await page.getByTestId('chat-send-btn').click();
+    await expect(page.getByTestId('chat-message-assistant').first()).toBeVisible();
+
+    // Open mobile drawer and delete the previous conversation directly from Recent Chats
+    await page.getByTestId('mobile-menu-btn').click();
+    await expect(page.getByTestId('sidebar-conversation-list').last()).toContainText('Mobile conversation to delete');
+    await page
+      .getByTestId('sidebar-conversation-list')
+      .last()
+      .locator('[data-testid^="sidebar-delete-conv-"]')
+      .first()
+      .click();
+    await expect(page.getByTestId('confirm-dialog')).toBeVisible();
+    await page.getByTestId('confirm-dialog-confirm').click();
+    await expect(page.getByTestId('sidebar-conversation-list').last()).not.toContainText('Mobile conversation to delete');
+    await page.getByRole('button', { name: 'Close navigation menu' }).last().click();
 
     await page.getByTestId('mobile-tab-library').click();
     await expect(page.getByRole('heading', { name: 'EPUB Library' })).toBeVisible();

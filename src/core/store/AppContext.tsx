@@ -150,6 +150,7 @@ interface AppContextValue {
   renameConversation: (conversationId: string, newTitle: string) => Promise<void>;
   setConversationTag: (conversationId: string, folderTag: string) => Promise<void>;
   deleteConversation: (conversationId: string) => Promise<void>;
+  deleteConversations: (conversationIds: string[]) => Promise<void>;
 
   // Streaming Chat Execution & Context Management
   isStreaming: boolean;
@@ -1021,6 +1022,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const deleteConversation = useCallback(
     async (conversationId: string) => {
+      if (activeConversation?.id === conversationId && isStreaming) {
+        abortRef.current?.abort();
+      }
       await storage.deleteConversation(conversationId);
       if (activeConversation?.id === conversationId) {
         setActiveConversation(null);
@@ -1033,7 +1037,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         detail: 'Existing EPUB editions created from it remain preserved in your EPUB Library.',
       });
     },
-    [storage, activeConversation, refreshConversationList, pushToast],
+    [storage, activeConversation, isStreaming, refreshConversationList, pushToast],
+  );
+
+  const deleteConversations = useCallback(
+    async (conversationIds: string[]) => {
+      const uniqueIds = Array.from(new Set(conversationIds)).filter(Boolean);
+      if (uniqueIds.length === 0) return;
+      if (activeConversation && uniqueIds.includes(activeConversation.id)) {
+        if (isStreaming) {
+          abortRef.current?.abort();
+        }
+        setActiveConversation(null);
+        setActiveMessages([]);
+      }
+      for (const id of uniqueIds) {
+        await storage.deleteConversation(id);
+      }
+      await refreshConversationList();
+      pushToast({
+        kind: 'info',
+        title: `Deleted ${uniqueIds.length} Conversation${uniqueIds.length === 1 ? '' : 's'}`,
+        detail: 'Any EPUB editions previously created remain preserved in your EPUB Library.',
+      });
+    },
+    [storage, activeConversation, isStreaming, refreshConversationList, pushToast],
   );
 
   // Context assessment
@@ -1628,6 +1656,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     renameConversation,
     setConversationTag,
     deleteConversation,
+    deleteConversations,
     isStreaming,
     contextAssessment,
     sendMessage,

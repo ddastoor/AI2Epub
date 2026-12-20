@@ -473,4 +473,144 @@ describe('Universal EPUB 3 Standards Compliance & Cross-Reader Compatibility Sui
       await browser.close();
     }
   });
+
+  it('produces strictly valid XML/XHTML for horizontal rules (---), hard line breaks (<br />), AI links, images, and nested math', async () => {
+    const convId = 'conv_jung_hr_regression';
+    const ts = '2026-12-20T07:50:00.000Z';
+    const conversation: Conversation = {
+      id: convId,
+      title: "whats jung's archetypal model ?",
+      activeProviderId: 'gemini',
+      activeModelId: 'gemini-3-flash-preview',
+      messageCount: 4,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+
+    const messages: ChatMessage[] = [
+      {
+        id: 'j1',
+        conversationId: convId,
+        sequenceIndex: 0,
+        role: 'user',
+        rawMarkdown: "What's Jung's archetypal model?",
+        status: 'complete',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      {
+        id: 'j2',
+        conversationId: convId,
+        sequenceIndex: 1,
+        role: 'assistant',
+        providerId: 'gemini',
+        modelId: 'gemini-3-flash-preview',
+        rawMarkdown: [
+          "Carl Jung's **archetypal model** describes universal patterns in the collective unconscious.",
+          '',
+          '---',
+          '',
+          '### Core Archetypes',
+          '1. **The Persona** — the social mask.  ',
+          '   Second line after hard break\\',
+          '   Third line after backslash break.',
+          '2. **The Shadow** — repressed instincts.',
+          '3. **The Anima / Animus** — contra-sexual inner image.',
+          '4. **The Self** — unified psyche.',
+          '',
+          '***',
+          '',
+          'See [Carl Jung on Wikipedia](https://en.wikipedia.org/wiki/Carl_Jung), [Local Ref](./notes.md), and [Missing Section](#unknown-anchor).',
+          '',
+          '![Archetype Diagram](https://example.com/archetype.png) and ![Local Missing](missing.png)',
+          '',
+          '> Key equation inside quote: $$\\Psi_{self} = \\text{Ego} + \\text{Shadow}$$',
+          '',
+          'Entities check: &mdash; &rarr; &nbsp; &unknownEntity; and raw HTML <hr> <br> <b>escaped</b>.',
+        ].join('\n'),
+        status: 'complete',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      {
+        id: 'j3',
+        conversationId: convId,
+        sequenceIndex: 2,
+        role: 'user',
+        rawMarkdown: 'How does individuation relate to the Shadow?',
+        status: 'complete',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      {
+        id: 'j4',
+        conversationId: convId,
+        sequenceIndex: 3,
+        role: 'assistant',
+        providerId: 'gemini',
+        modelId: 'gemini-3-flash-preview',
+        rawMarkdown: [
+          'Individuation is the lifelong integration of conscious and unconscious aspects.',
+          '',
+          '___',
+          '',
+          '- Confronting the Persona  ',
+          '- Integrating the Shadow',
+          '- Realizing the Self',
+        ].join('\n'),
+        status: 'complete',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+    ];
+
+    const artifact = await generateValidatedEpub(conversation, messages, {
+      ...createDefaultEpubSettings(conversation, 'Personal Knowledge Archive', 0),
+      chapterMode: 'qa_chapters',
+    });
+
+    expect(artifact.validation.valid).toBe(true);
+    expect(artifact.validation.errors).toEqual([]);
+    expect(artifact.validation.messageCountVerified).toBe(4);
+
+    // Verify no malformed `<hr / />` or `<br / />` exists anywhere in generated XHTML
+    const entries = readZipArchive(artifact.epubBytes);
+    const dec = new TextDecoder('utf-8');
+    const chapter1 = dec.decode(entries.find((e) => e.path === 'OEBPS/chapters/chapter-001.xhtml')!.data);
+    const chapter2 = dec.decode(entries.find((e) => e.path === 'OEBPS/chapters/chapter-002.xhtml')!.data);
+    expect(chapter1).toContain('<hr />');
+    expect(chapter1).toContain('<br />');
+    expect(chapter1).not.toContain('<hr / />');
+    expect(chapter1).not.toContain('<br / />');
+    expect(chapter2).toContain('<hr />');
+    expect(chapter2).not.toContain('<hr / />');
+
+    // Verify with real Chromium DOMParser('application/xml') (exact same parser that caught the bug!)
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      const xmlErrors = await page.evaluate((docs: Array<{ path: string; text: string }>) => {
+        const parser = new DOMParser();
+        const errs: string[] = [];
+        for (const d of docs) {
+          const parsed = parser.parseFromString(d.text, 'application/xml');
+          const pe = parsed.getElementsByTagName('parsererror')[0];
+          if (pe) errs.push(`${d.path}: ${pe.textContent}`);
+        }
+        return errs;
+      }, entries.filter((e) => /\.(xhtml|xml|opf|ncx|svg)$/i.test(e.path)).map((e) => ({ path: e.path, text: dec.decode(e.data) })));
+      expect(xmlErrors).toEqual([]);
+      await page.close();
+    } finally {
+      await browser.close();
+    }
+
+    // Verify with official W3C EPUBCheck 5.4.0 (0 errors, 0 warnings)
+    const epubFile = path.join(outDir, 'jung-hr-regression.epub');
+    fs.writeFileSync(epubFile, artifact.epubBytes);
+    const checkRes = runEpubCheck(epubFile);
+    expect(checkRes.ok, `EPUBCheck failed:\n${checkRes.output}`).toBe(true);
+    expect(checkRes.output).not.toMatch(/\bERROR\(/);
+    expect(checkRes.output).not.toMatch(/\bWARNING\(/);
+  });
 });

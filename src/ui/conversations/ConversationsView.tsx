@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
+  CheckSquare,
   Download,
   Tag,
   MessageSquare,
   Pencil,
   Plus,
   Search,
+  Square,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -20,6 +22,7 @@ import {
   importSingleConversationJson,
 } from '@/core/backup/backup-engine';
 import { getPlatformServices } from '@/platform';
+import { ConfirmDialog } from '@/ui/common/ConfirmDialog';
 
 const PAGE_SIZE = 40;
 
@@ -33,6 +36,7 @@ export const ConversationsView: React.FC = () => {
     renameConversation,
     setConversationTag,
     deleteConversation,
+    deleteConversations,
     openEpubCustomizer,
     pushToast,
     reloadAllData,
@@ -45,7 +49,20 @@ export const ConversationsView: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editTag, setEditTag] = useState('');
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [pendingDeleteSingle, setPendingDeleteSingle] = useState<Conversation | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const uniqueTags = Array.from(
     new Set(conversations.map((c) => c.folderTag).filter(Boolean) as string[]),
@@ -143,6 +160,22 @@ export const ConversationsView: React.FC = () => {
             />
             <button
               type="button"
+              onClick={() => {
+                setSelectionMode((v) => !v);
+                setSelectedIds(new Set());
+              }}
+              data-testid="archive-select-mode-btn"
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium cursor-pointer ${
+                selectionMode
+                  ? 'border-indigo-500 bg-indigo-600/12 text-indigo-700 dark:text-indigo-300'
+                  : 'border-[var(--border-subtle)] bg-[var(--surface-card)] hover:border-indigo-400'
+              }`}
+            >
+              <CheckSquare className="w-3.5 h-3.5" />
+              <span>{selectionMode ? 'Cancel Select' : 'Select'}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] hover:border-indigo-400 text-xs font-medium cursor-pointer"
             >
@@ -188,6 +221,43 @@ export const ConversationsView: React.FC = () => {
             </select>
           )}
         </div>
+
+        {/* Bulk Selection Action Bar */}
+        {selectionMode && results.length > 0 && (
+          <div
+            data-testid="archive-bulk-bar"
+            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-[var(--surface-card)] border border-indigo-500/40 text-xs"
+          >
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedIds.size === results.length) {
+                    setSelectedIds(new Set());
+                  } else {
+                    setSelectedIds(new Set(results.map((c) => c.id)));
+                  }
+                }}
+                className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+              >
+                {selectedIds.size === results.length ? 'Clear All' : `Select All (${results.length})`}
+              </button>
+              <span className="text-[var(--text-secondary)]">
+                {selectedIds.size} selected
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={selectedIds.size === 0}
+              onClick={() => setConfirmBulkDelete(true)}
+              data-testid="archive-bulk-delete-btn"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-semibold cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Delete Selected ({selectedIds.size})</span>
+            </button>
+          </div>
+        )}
 
         <div className="space-y-2.5" data-testid="archive-conversation-list">
           {visibleItems.length === 0 ? (
@@ -248,11 +318,27 @@ export const ConversationsView: React.FC = () => {
                     </div>
                   ) : (
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <button
-                        type="button"
-                        onClick={() => openConversation(conv.id)}
-                        className="flex-1 text-left min-w-0 cursor-pointer"
-                      >
+                      <div className="flex items-start gap-2.5 flex-1 min-w-0">
+                        {selectionMode && (
+                          <button
+                            type="button"
+                            onClick={() => toggleSelect(conv.id)}
+                            aria-label={`Select ${conv.title}`}
+                            data-testid={`archive-select-${conv.id}`}
+                            className="mt-0.5 text-indigo-600 dark:text-indigo-400 shrink-0 cursor-pointer"
+                          >
+                            {selectedIds.has(conv.id) ? (
+                              <CheckSquare className="w-5 h-5" />
+                            ) : (
+                              <Square className="w-5 h-5 text-[var(--text-secondary)]" />
+                            )}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => (selectionMode ? toggleSelect(conv.id) : openConversation(conv.id))}
+                          className="flex-1 text-left min-w-0 cursor-pointer"
+                        >
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
                             {conv.title}
@@ -285,7 +371,8 @@ export const ConversationsView: React.FC = () => {
                           <span>·</span>
                           <span>Updated {formatRelativeDate(conv.updatedAt)}</span>
                         </div>
-                      </button>
+                        </button>
+                      </div>
 
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         <button
@@ -329,12 +416,13 @@ export const ConversationsView: React.FC = () => {
                         </button>
                         <button
                           type="button"
-                          onClick={() => deleteConversation(conv.id)}
-                          aria-label="Delete conversation"
+                          onClick={() => setPendingDeleteSingle(conv)}
+                          aria-label={`Delete conversation ${conv.title}`}
                           data-testid={`archive-delete-btn-${conv.id}`}
-                          className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-rose-600 hover:bg-rose-500/10 cursor-pointer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/8 text-rose-600 dark:text-rose-400 hover:bg-rose-500/18 text-xs font-medium cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
                         </button>
                       </div>
                     </div>
@@ -357,6 +445,42 @@ export const ConversationsView: React.FC = () => {
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingDeleteSingle)}
+        title="Delete Conversation?"
+        description={
+          pendingDeleteSingle
+            ? `Permanently delete "${pendingDeleteSingle.title}" (${pendingDeleteSingle.messageCount} message${pendingDeleteSingle.messageCount === 1 ? '' : 's'})?`
+            : ''
+        }
+        note="Any EPUB editions previously generated from this conversation remain preserved independently in your EPUB Library."
+        confirmLabel="Delete Conversation"
+        onCancel={() => setPendingDeleteSingle(null)}
+        onConfirm={async () => {
+          const target = pendingDeleteSingle;
+          setPendingDeleteSingle(null);
+          if (target) {
+            await deleteConversation(target.id);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmBulkDelete}
+        title={`Delete ${selectedIds.size} Conversation${selectedIds.size === 1 ? '' : 's'}?`}
+        description={`Permanently delete the ${selectedIds.size} selected conversation${selectedIds.size === 1 ? '' : 's'} and all their messages?`}
+        note="Any EPUB editions previously generated from these conversations remain preserved independently in your EPUB Library."
+        confirmLabel={`Delete ${selectedIds.size}`}
+        onCancel={() => setConfirmBulkDelete(false)}
+        onConfirm={async () => {
+          const ids = Array.from(selectedIds);
+          setConfirmBulkDelete(false);
+          setSelectedIds(new Set());
+          setSelectionMode(false);
+          await deleteConversations(ids);
+        }}
+      />
     </div>
   );
 };

@@ -10,6 +10,7 @@ import {
   Search,
   Settings,
   Sun,
+  Trash2,
   X,
   CheckCircle2,
   AlertTriangle,
@@ -21,6 +22,8 @@ import type { NavSection } from '@/core/types';
 import { useApp } from '@/core/store/AppContext';
 import { formatRelativeDate } from '@/core/utils/ids';
 import { PROVIDERS } from '@/core/models/capability-registry';
+import { ConfirmDialog } from '@/ui/common/ConfirmDialog';
+import type { Conversation } from '@/core/types';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -42,6 +45,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
     activeConversation,
     openConversation,
     startNewChat,
+    deleteConversation,
     editions,
     preferences,
     resolvedTheme,
@@ -52,6 +56,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [sidebarSearch, setSidebarSearch] = useState('');
+  const [pendingDeleteConv, setPendingDeleteConv] = useState<Conversation | null>(null);
 
   const filteredSidebarConversations = useMemo(() => {
     const q = sidebarSearch.trim().toLowerCase();
@@ -228,28 +233,45 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
             filteredSidebarConversations.map((conv) => {
               const isCurrent = activeNav === 'chat' && activeConversation?.id === conv.id;
               return (
-                <button
+                <div
                   key={conv.id}
-                  type="button"
-                  onClick={() => handleOpenConversation(conv.id)}
                   data-testid={`sidebar-conv-${conv.id}`}
-                  className={`w-full text-left px-2.5 py-2.5 rounded-lg transition-colors cursor-pointer ${
+                  className={`group flex items-center gap-1 rounded-lg transition-colors ${
                     isCurrent
                       ? 'bg-[var(--surface-card)] border border-[var(--border-subtle)] shadow-xs'
                       : 'hover:bg-black/5 dark:hover:bg-white/5 border border-transparent'
                   }`}
                 >
-                  <div className="text-sm font-medium truncate text-[var(--text-primary)]">
-                    {conv.title}
-                  </div>
-                  <div className="flex items-center justify-between gap-2 mt-0.5 text-xs text-[var(--text-secondary)]">
-                    <span className="truncate">
-                      {PROVIDERS[conv.activeProviderId]?.shortName} · {conv.messageCount} msg
-                      {conv.messageCount === 1 ? '' : 's'}
-                    </span>
-                    <span className="shrink-0">{formatRelativeDate(conv.updatedAt)}</span>
-                  </div>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenConversation(conv.id)}
+                    className="flex-1 min-w-0 text-left px-2.5 py-2.5 cursor-pointer"
+                  >
+                    <div className="text-sm font-medium truncate text-[var(--text-primary)]">
+                      {conv.title}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 mt-0.5 text-xs text-[var(--text-secondary)]">
+                      <span className="truncate">
+                        {PROVIDERS[conv.activeProviderId]?.shortName} · {conv.messageCount} msg
+                        {conv.messageCount === 1 ? '' : 's'}
+                      </span>
+                      <span className="shrink-0">{formatRelativeDate(conv.updatedAt)}</span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPendingDeleteConv(conv);
+                    }}
+                    aria-label={`Delete conversation ${conv.title}`}
+                    title="Delete conversation"
+                    data-testid={`sidebar-delete-conv-${conv.id}`}
+                    className="p-2 mr-1 rounded-lg text-[var(--text-secondary)] hover:text-rose-600 hover:bg-rose-500/10 opacity-80 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 transition-opacity shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               );
             })
           )}
@@ -397,6 +419,25 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
           })}
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(pendingDeleteConv)}
+        title="Delete Conversation?"
+        description={
+          pendingDeleteConv
+            ? `Permanently delete "${pendingDeleteConv.title}" (${pendingDeleteConv.messageCount} message${pendingDeleteConv.messageCount === 1 ? '' : 's'})?`
+            : ''
+        }
+        note="Any EPUB editions previously generated from this conversation remain preserved independently in your EPUB Library."
+        confirmLabel="Delete Conversation"
+        onCancel={() => setPendingDeleteConv(null)}
+        onConfirm={async () => {
+          const target = pendingDeleteConv;
+          setPendingDeleteConv(null);
+          if (target) {
+            await deleteConversation(target.id);
+          }
+        }}
+      />
     </div>
   );
 };

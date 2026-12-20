@@ -275,6 +275,43 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
       await popup.close();
     }
 
+    // 12. Verify deleting previous conversations from Chat Header, Recent Chats Sidebar, and Archive Bulk Delete
+    //     while preserving existing EPUB editions in EPUB Library!
+    const createQuickChat = async (prompt: string) => {
+      await freshPage.getByTestId('nav-new-chat').click();
+      await freshPage.getByTestId('chat-composer-input').fill(prompt);
+      await freshPage.getByTestId('chat-send-btn').click();
+      await expect(freshPage.getByTestId('chat-message-assistant').first()).toBeVisible();
+    };
+
+    await createQuickChat('Temp Chat A — delete from active chat header');
+    await freshPage.getByTestId('chat-delete-conv-btn').click();
+    await expect(freshPage.getByTestId('confirm-dialog')).toBeVisible();
+    await freshPage.getByTestId('confirm-dialog-confirm').click();
+    await expect(freshPage.getByTestId('sidebar-conversation-list')).not.toContainText('Temp Chat A');
+
+    await createQuickChat('Temp Chat B — delete from recent sidebar');
+    await freshPage.getByTestId('sidebar-conversation-list').locator('[data-testid^="sidebar-delete-conv-"]').first().click();
+    await expect(freshPage.getByTestId('confirm-dialog')).toBeVisible();
+    await freshPage.getByTestId('confirm-dialog-confirm').click();
+    await expect(freshPage.getByTestId('sidebar-conversation-list')).not.toContainText('Temp Chat B');
+
+    await createQuickChat('Temp Chat C — delete via archive bulk select');
+    await freshPage.getByTestId('nav-conversations').click();
+    await freshPage.getByTestId('archive-select-mode-btn').click();
+    await freshPage.getByText('Select All').click();
+    await freshPage.getByTestId('archive-bulk-delete-btn').click();
+    await expect(freshPage.getByTestId('confirm-dialog')).toBeVisible();
+    await freshPage.getByTestId('confirm-dialog-confirm').click();
+    await expect(freshPage.getByTestId('archive-conversation-list')).toContainText('No conversations saved yet');
+
+    // Confirm deletion persists across browser reload while both earlier EPUB editions stay intact!
+    await freshPage.reload();
+    await freshPage.getByTestId('nav-conversations').click();
+    await expect(freshPage.getByTestId('archive-conversation-list')).toContainText('No conversations saved yet');
+    await freshPage.getByTestId('nav-library').click();
+    await expect(freshPage.locator('article[data-testid^="epub-card-"]')).toHaveCount(2);
+
     await freshPage.close();
   });
 });

@@ -266,6 +266,37 @@ class Ai2EpubAndroidE2ETest {
                               var editionsList = await C.NativeDatabase.listEditions({ conversationId: convId });
                               var readersInfo = await C.EpubDelivery.getInstalledReadersInfo();
 
+                              // Create a disposable conversation, delete it via NativeDatabase.deleteConversation,
+                              // and verify its messages are removed while main conversation & EPUB editions remain intact
+                              var tempConvId = 'android_e2e_temp_delete';
+                              await C.NativeDatabase.saveConversation({
+                                conversation: {
+                                  id: tempConvId,
+                                  title: 'Temp Conversation To Delete',
+                                  activeProviderId: 'gemini',
+                                  activeModelId: 'gemini-3-flash-preview',
+                                  messageCount: 1,
+                                  createdAt: '2026-12-20T00:05:00.000Z',
+                                  updatedAt: '2026-12-20T00:05:00.000Z'
+                                }
+                              });
+                              await C.NativeDatabase.saveMessage({
+                                message: {
+                                  id: 'amsg_temp_1',
+                                  conversationId: tempConvId,
+                                  sequenceIndex: 0,
+                                  role: 'user',
+                                  rawMarkdown: 'Disposable prompt',
+                                  status: 'complete',
+                                  createdAt: '2026-12-20T00:05:00.000Z',
+                                  updatedAt: '2026-12-20T00:05:00.000Z'
+                                }
+                              });
+                              await C.NativeDatabase.deleteConversation({ id: tempConvId });
+                              var deletedConvLookup = await C.NativeDatabase.getConversation({ id: tempConvId });
+                              var deletedMsgsLookup = await C.NativeDatabase.getMessages({ conversationId: tempConvId });
+                              var editionsAfterDelete = await C.NativeDatabase.listEditions({ conversationId: convId });
+
                               window.__e2eAndroidResult = JSON.stringify({
                                 ok: true,
                                 key1Match: got1.value === 'AIza-E2E-Key-1',
@@ -277,7 +308,9 @@ class Ai2EpubAndroidE2ETest {
                                 editionCount: editionsList.items.length,
                                 ed1Immutable: ed1Read.epubBase64 === ed1B64,
                                 ed2Distinct: ed2Read.epubBase64 === ed2B64 && ed1Read.epubBase64 !== ed2Read.epubBase64,
-                                readersChecked: typeof readersInfo.kindleInstalled === 'boolean' && typeof readersInfo.koboInstalled === 'boolean'
+                                readersChecked: typeof readersInfo.kindleInstalled === 'boolean' && typeof readersInfo.koboInstalled === 'boolean',
+                                tempDeletedCleanly: deletedConvLookup.item === null && deletedMsgsLookup.items.length === 0,
+                                editionsPreservedAfterDelete: editionsAfterDelete.items.length === 2
                               });
                             } catch (e) {
                               window.__e2eAndroidResult = JSON.stringify({ ok: false, error: String(e) });
@@ -313,6 +346,8 @@ class Ai2EpubAndroidE2ETest {
             assertTrue("Edition 1 binary immutability failed: $resultJson", resultJson.contains("\\\"ed1Immutable\\\":true"))
             assertTrue("Edition 2 distinction failed: $resultJson", resultJson.contains("\\\"ed2Distinct\\\":true"))
             assertTrue("Installed reader capability check failed: $resultJson", resultJson.contains("\\\"readersChecked\\\":true"))
+            assertTrue("Conversation deletion check failed: $resultJson", resultJson.contains("\\\"tempDeletedCleanly\\\":true"))
+            assertTrue("EPUB preservation after delete failed: $resultJson", resultJson.contains("\\\"editionsPreservedAfterDelete\\\":true"))
         }
 
         // Verify SQLite DB persisted cleanly on disk even after ActivityScenario closed!
