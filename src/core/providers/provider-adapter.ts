@@ -1,6 +1,7 @@
 import type {
   AccountHealthStatus,
   AccountProfile,
+  ChatAttachment,
   MessageUsageMetadata,
   ModelDefinition,
   ProviderId,
@@ -49,6 +50,7 @@ export class ProviderError extends Error {
 export interface ApiMessageInput {
   role: 'user' | 'assistant';
   content: string;
+  attachments?: ChatAttachment[];
 }
 
 export interface ProviderChatRequest {

@@ -20,6 +20,8 @@ import type {
   EpubDeliveryAdapter,
   PlatformStorageAdapter,
   StorageStats,
+  TextToSpeechAdapter,
+  TtsSpeakOptions,
   VoiceDictationAdapter,
 } from '@/platform/storage-types';
 import { buildEpubFilename } from '@/platform/web/web-delivery';
@@ -120,10 +122,25 @@ interface VoiceDictationNative {
   ): Promise<PluginListenerHandle>;
 }
 
+interface TextToSpeechNative {
+  isSupported(): Promise<{ supported: boolean }>;
+  speak(options: { text: string; rate?: number }): Promise<{ started: boolean }>;
+  stop(): Promise<void>;
+  addListener(
+    eventName: 'ttsState',
+    listenerFunc: (data: { state: 'speaking' | 'idle' }) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: 'ttsError',
+    listenerFunc: (data: { message: string }) => void,
+  ): Promise<PluginListenerHandle>;
+}
+
 const SecureCredentials = registerPlugin<SecureCredentialsNative>('SecureCredentials');
 const NativeDatabase = registerPlugin<NativeDatabaseNative>('NativeDatabase');
 const EpubDelivery = registerPlugin<EpubDeliveryNative>('EpubDelivery');
 const VoiceDictation = registerPlugin<VoiceDictationNative>('VoiceDictation');
+const TextToSpeech = registerPlugin<TextToSpeechNative>('TextToSpeech');
 
 export class AndroidKeystoreVault implements CredentialVaultAdapter {
   private sessionSecrets = new Map<string, string>();
@@ -431,5 +448,65 @@ export class AndroidVoiceDictation implements VoiceDictationAdapter {
   async cancel(): Promise<void> {
     await VoiceDictation.cancel();
     await this.clearListeners();
+  }
+}
+
+export class AndroidTextToSpeech implements TextToSpeechAdapter {
+  readonly platform = 'android' as const;
+  private listenerHandles: PluginListenerHandle[] = [];
+
+  private async clearListeners(): Promise<void> {
+    const old = this.listenerHandles;
+    this.listenerHandles = [];
+    for (const handle of old) {
+      try {
+        await handle.remove();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  }
+
+  async isSupported(): Promise<boolean> {
+    try {
+      const res = await TextToSpeech.isSupported();
+      return Boolean(res.supported);
+    } catch {
+      return false;
+    }
+  }
+
+  async speak(text: string, options: TtsSpeakOptions = {}): Promise<void> {
+    await this.clearListeners();
+    const handles = await Promise.all([
+      TextToSpeech.addListener('ttsState', ({ state }) => {
+        if (state === 'idle') {
+          options.onDone?.();
+        }
+      }),
+      TextToSpeech.addListener('ttsError', ({ message }) => {
+        if (message) options.onError?.(message);
+      }),
+    ]);
+    this.listenerHandles = handles;
+
+    try {
+      await TextToSpeech.speak({
+        text,
+        rate: options.rate ?? 1.0,
+      });
+    } catch (err) {
+      options.onError?.(
+        err instanceof Error ? err.message : 'Unable to start Android Text-to-Speech.',
+      );
+    }
+  }
+
+  async stop(): Promise<void> {
+    try {
+      await TextToSpeech.stop();
+    } finally {
+      await this.clearListeners();
+    }
   }
 }

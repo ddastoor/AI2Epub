@@ -15,6 +15,7 @@ import {
   type ProviderStreamChunk,
 } from '@/core/providers/provider-adapter';
 import { parseSseStream } from '@/core/providers/sse-parser';
+import { formatMessageTextWithFileAttachments } from '@/core/chat/attachment-processor';
 
 export class OpenRouterAdapter implements ProviderAdapter {
   readonly providerId = 'openrouter' as const;
@@ -29,12 +30,23 @@ export class OpenRouterAdapter implements ProviderAdapter {
       request.thinkingSelection,
     );
 
-    const apiMessages: Array<{ role: string; content: string }> = [];
+    const apiMessages: Array<{ role: string; content: string | Array<Record<string, unknown>> }> = [];
     if (request.systemPrompt?.trim()) {
       apiMessages.push({ role: 'system', content: request.systemPrompt.trim() });
     }
     for (const m of request.messages) {
-      apiMessages.push({ role: m.role, content: m.content });
+      const text = formatMessageTextWithFileAttachments(m.content, m.attachments);
+      const images = (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataUrl);
+      if (images.length > 0) {
+        const parts: Array<Record<string, unknown>> = [];
+        if (text) parts.push({ type: 'text', text });
+        for (const img of images) {
+          parts.push({ type: 'image_url', image_url: { url: img.dataUrl } });
+        }
+        apiMessages.push({ role: m.role, content: parts });
+      } else {
+        apiMessages.push({ role: m.role, content: text });
+      }
     }
 
     const body: Record<string, unknown> = {

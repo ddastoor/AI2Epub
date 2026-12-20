@@ -17,6 +17,7 @@ import {
   curateMessagesForEpub,
   polishAssistantMarkdownForBook,
 } from '@/core/epub/book-polish';
+import { base64ToUint8Array, parseDataUrl } from '@/core/chat/attachment-processor';
 import {
   generateCoverPng,
   xmlEscape,
@@ -273,10 +274,55 @@ async function assembleValidatedEpubPackage(opts: {
         (metaParts[1] ? `<span class="turn-time"> · ${xmlEscape(metaParts[1])}</span>` : '') +
         `</div>`;
 
+      // Embed real image attachments directly into OEBPS/images/ + note attached documents
+      let attachmentsHtml = '';
+      if (msg.attachments && msg.attachments.length > 0) {
+        const attBlocks: string[] = [];
+        for (const att of msg.attachments) {
+          if (att.kind === 'image' && att.dataUrl) {
+            const parsed = parseDataUrl(att.dataUrl);
+            if (parsed && /^image\/(png|jpeg|jpg|webp|gif)$/.test(parsed.mimeType)) {
+              const normMime = (
+                parsed.mimeType === 'image/jpg' ? 'image/jpeg' : parsed.mimeType
+              ) as RenderedVisualAsset['mediaType'];
+              const ext =
+                normMime === 'image/png'
+                  ? 'png'
+                  : normMime === 'image/webp'
+                    ? 'webp'
+                    : normMime === 'image/gif'
+                      ? 'gif'
+                      : 'jpg';
+              const idxNum = ++assetCounter.next;
+              const filename = `images/attach-${String(idxNum).padStart(3, '0')}.${ext}`;
+              visualAssets.push({
+                filename,
+                mediaType: normMime,
+                bytes: base64ToUint8Array(parsed.base64),
+                altText: att.name,
+                isBlock: true,
+              });
+              attBlocks.push(
+                `<figure class="visual-block">` +
+                  `<img src="../${xmlEscape(filename)}" alt="${xmlEscape(att.name)}" class="visual-img" />` +
+                  `<figcaption class="visual-caption">Attached image: ${xmlEscape(att.name)}</figcaption>` +
+                  `</figure>`,
+              );
+            }
+          } else {
+            attBlocks.push(
+              `<p class="visual-caption">Attached ${att.kind === 'pdf_text' ? 'PDF' : 'file'}: ${xmlEscape(att.name)}</p>`,
+            );
+          }
+        }
+        attachmentsHtml = attBlocks.join('\n');
+      }
+
       turnBlocks.push(
         `<section id="msg-${xmlEscape(msg.id)}" class="${roleClass}">` +
           headerHtml +
           reasoningBlock +
+          attachmentsHtml +
           `<div class="turn-body">${compiled.xhtmlFragment}</div>` +
           `</section>`,
       );

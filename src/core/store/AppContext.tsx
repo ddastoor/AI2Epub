@@ -3,12 +3,15 @@ import { App as CapApp } from '@capacitor/app';
 import type {
   AccountProfile,
   AppPreferences,
+  ChatAttachment,
   ChatMessage,
   ContextStrategyState,
   Conversation,
   CredentialStorageMode,
   EpubEdition,
   EpubExportSettings,
+  MessageStatus,
+  MessageUsageMetadata,
   ModelDefinition,
   NavSection,
   ProviderId,
@@ -76,6 +79,35 @@ const DEFAULT_PREFERENCES: AppPreferences = {
     'You are a thoughtful, thorough AI assistant. Structure long explanations clearly with headings, lists, tables, and well-formatted code blocks when helpful.',
   vaultPassphraseEnabled: false,
 };
+
+export interface CompareTargetConfig {
+  providerId: ProviderId;
+  accountId?: string;
+  modelId: string;
+  thinkingSelection?: ThinkingSelection;
+}
+
+export interface CompareCandidate {
+  providerId: ProviderId;
+  accountProfileId?: string;
+  accountLabelSnapshot?: string;
+  modelId: string;
+  modelDisplayNameSnapshot: string;
+  thinkingConfigUsed?: ThinkingSelection;
+  apiParameterSnapshot?: Record<string, unknown>;
+  rawMarkdown: string;
+  reasoningSummary?: string;
+  usageMetadata?: MessageUsageMetadata;
+  status: MessageStatus;
+  errorDetails?: string;
+}
+
+export interface CompareSessionState {
+  conversationId: string;
+  userMessageId: string;
+  left: CompareCandidate;
+  right: CompareCandidate;
+}
 
 interface AppContextValue {
   isReady: boolean;
@@ -190,10 +222,18 @@ interface AppContextValue {
   commandPaletteOpen: boolean;
   setCommandPaletteOpen: (open: boolean) => void;
 
-  // Streaming Chat Execution & Context Management
+  // Streaming Chat Execution, Multimodal Attachments & Side-by-Side Model Compare
   isStreaming: boolean;
   contextAssessment: ContextAssessment;
-  sendMessage: (promptText: string) => Promise<void>;
+  compareSession: CompareSessionState | null;
+  sendMessage: (promptText: string, attachments?: ChatAttachment[]) => Promise<void>;
+  sendComparePrompt: (
+    promptText: string,
+    targetB: CompareTargetConfig,
+    attachments?: ChatAttachment[],
+  ) => Promise<void>;
+  resolveCompareSession: (choice: 'left' | 'right' | 'both') => Promise<void>;
+  dismissCompareSession: () => void;
   stopGeneration: () => void;
   regenerateAssistantMessage: (assistantMessageId: string) => Promise<void>;
   switchModelAndRetryMessage: (assistantMessageId: string, replacementModelId: string) => Promise<void>;
@@ -266,6 +306,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const compareAbortRef = useRef<AbortController | null>(null);
+  const [compareSession, setCompareSession] = useState<CompareSessionState | null>(null);
   const [syncingAccountIds, setSyncingAccountIds] = useState<string[]>([]);
   const autoSyncedAccountIdsRef = useRef<Set<string>>(new Set());
   const [epubModalConversationId, setEpubModalConversationId] = useState<string | null>(null);
@@ -2034,16 +2076,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const sendMessage = useCallback(
-    async (promptText: string) => {
+    async (promptText: string, attachments?: ChatAttachment[]) => {
       const cleaned = promptText.trim();
-      if (!cleaned || isStreaming) return;
+      const validAttachments = attachments && attachments.length > 0 ? attachments : undefined;
+      if ((!cleaned && !validAttachments) || isStreaming) return;
 
       const now = nowIso();
       let conv = activeConversation;
       let currentMsgs = activeMessages;
+      const previewSource = cleaned || validAttachments?.map((a) => `[${a.name}]`).join(' ') || 'New Conversation';
 
       if (!conv) {
-        const autoTitle = polishConversationTitle(cleaned);
+        const autoTitle = polishConversationTitle(previewSource);
         const persona = getPersonaById(activePersonaId, preferences.customPersonas);
         const effectivePrompt =
           persona.id === 'balanced' && preferences.defaultSystemPrompt
@@ -2059,7 +2103,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           activeModelId,
           activeThinkingSelection,
           messageCount: 0,
-          lastMessagePreview: cleaned.slice(0, 140),
+          lastMessagePreview: previewSource.slice(0, 140),
           createdAt: now,
           updatedAt: now,
         };
@@ -2077,6 +2121,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sequenceIndex: nextSeq,
         role: 'user',
         rawMarkdown: cleaned,
+        attachments: validAttachments,
         status: 'complete',
         createdAt: now,
         updatedAt: now,
@@ -2089,7 +2134,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const updatedConv: Conversation = {
         ...conv,
         messageCount: updatedMsgs.length,
-        lastMessagePreview: cleaned.slice(0, 140),
+        lastMessagePreview: previewSource.slice(0, 140),
         updatedAt: now,
       };
       await storage.saveConversation(updatedConv);
@@ -2117,7 +2162,345 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const stopGeneration = useCallback(() => {
     abortRef.current?.abort();
+    compareAbortRef.current?.abort();
   }, []);
+
+  const dismissCompareSession = useCallback(() => {
+    compareAbortRef.current?.abort();
+    setCompareSession(null);
+  }, []);
+
+  const sendComparePrompt = useCallback(
+    async (
+      promptText: string,
+      targetB: CompareTargetConfig,
+      attachments?: ChatAttachment[],
+    ) => {
+      const cleaned = promptText.trim();
+      const validAttachments = attachments && attachments.length > 0 ? attachments : undefined;
+      if ((!cleaned && !validAttachments) || isStreaming) return;
+
+      const accountA = accounts.find((a) => a.id === activeAccountId);
+      const accountB =
+        accounts.find((a) => a.id === targetB.accountId) ??
+        accounts.find((a) => a.providerId === targetB.providerId);
+
+      if (!accountA || !accountB) {
+        pushToast({
+          kind: 'warning',
+          title: 'Configure API keys for both models first',
+          detail: 'Side-by-side compare requires an active API key for both Model A and Model B.',
+        });
+        return;
+      }
+
+      const [keyA, keyB] = await Promise.all([
+        vault.getSecret(accountA.credentialRef),
+        vault.getSecret(accountB.credentialRef),
+      ]);
+      if (!keyA || !keyB) {
+        pushToast({
+          kind: 'warning',
+          title: 'Missing or locked API key',
+          detail: 'Unlock or re-enter your API keys in API Key Configuration.',
+        });
+        return;
+      }
+
+      const now = nowIso();
+      let conv = activeConversation;
+      let currentMsgs = activeMessages;
+      const previewSource = cleaned || validAttachments?.map((a) => `[${a.name}]`).join(' ') || 'Model Comparison';
+
+      if (!conv) {
+        const autoTitle = polishConversationTitle(previewSource);
+        const persona = getPersonaById(activePersonaId, preferences.customPersonas);
+        const effectivePrompt =
+          persona.id === 'balanced' && preferences.defaultSystemPrompt
+            ? preferences.defaultSystemPrompt
+            : persona.systemPrompt;
+        conv = {
+          id: createId('conv'),
+          title: autoTitle,
+          personaId: persona.id,
+          systemPrompt: effectivePrompt,
+          activeProviderId,
+          activeAccountId,
+          activeModelId,
+          activeThinkingSelection,
+          messageCount: 0,
+          lastMessagePreview: previewSource.slice(0, 140),
+          createdAt: now,
+          updatedAt: now,
+        };
+        await storage.saveConversation(conv);
+        setActiveConversation(conv);
+        currentMsgs = [];
+      }
+
+      const nextSeq =
+        currentMsgs.length > 0 ? Math.max(...currentMsgs.map((m) => m.sequenceIndex)) + 1 : 0;
+      const userMsg: ChatMessage = {
+        id: createId('msg'),
+        conversationId: conv.id,
+        sequenceIndex: nextSeq,
+        role: 'user',
+        rawMarkdown: cleaned,
+        attachments: validAttachments,
+        status: 'complete',
+        createdAt: now,
+        updatedAt: now,
+      };
+      await storage.saveMessage(userMsg);
+      const updatedMsgs = [...currentMsgs, userMsg];
+      setActiveMessages(updatedMsgs);
+
+      const updatedConv: Conversation = {
+        ...conv,
+        messageCount: updatedMsgs.length,
+        lastMessagePreview: previewSource.slice(0, 140),
+        updatedAt: now,
+      };
+      await storage.saveConversation(updatedConv);
+      setActiveConversation(updatedConv);
+      await refreshConversationList();
+
+      const modelA =
+        getModelById(activeProviderId, activeModelId) ??
+        resolveDiscoveredModel(activeProviderId, activeModelId, 'discovered');
+      const modelB =
+        getModelById(targetB.providerId, targetB.modelId) ??
+        resolveDiscoveredModel(targetB.providerId, targetB.modelId, 'discovered');
+
+      const capA = getEffectiveThinkingCapability(modelA);
+      const capB = getEffectiveThinkingCapability(modelB);
+      const { selection: thinkA } = validateThinkingSelection(capA, activeThinkingSelection);
+      const { selection: thinkB } = validateThinkingSelection(capB, targetB.thinkingSelection);
+
+      const prepared = prepareMessagesForApi(
+        updatedMsgs,
+        updatedConv.systemPrompt ?? preferences.defaultSystemPrompt,
+        updatedConv.contextStrategyState,
+      );
+
+      const initialLeft: CompareCandidate = {
+        providerId: activeProviderId,
+        accountProfileId: accountA.id,
+        accountLabelSnapshot: accountA.label,
+        modelId: modelA.modelId,
+        modelDisplayNameSnapshot: modelA.displayName,
+        thinkingConfigUsed: thinkA,
+        rawMarkdown: '',
+        status: 'streaming',
+      };
+      const initialRight: CompareCandidate = {
+        providerId: targetB.providerId,
+        accountProfileId: accountB.id,
+        accountLabelSnapshot: accountB.label,
+        modelId: modelB.modelId,
+        modelDisplayNameSnapshot: modelB.displayName,
+        thinkingConfigUsed: thinkB,
+        rawMarkdown: '',
+        status: 'streaming',
+      };
+
+      setCompareSession({
+        conversationId: updatedConv.id,
+        userMessageId: userMsg.id,
+        left: initialLeft,
+        right: initialRight,
+      });
+
+      const controller = new AbortController();
+      compareAbortRef.current = controller;
+      setIsStreaming(true);
+
+      const streamCandidate = async (
+        side: 'left' | 'right',
+        providerId: ProviderId,
+        account: AccountProfile,
+        apiKey: string,
+        modelDef: ModelDefinition,
+        capability: ThinkingCapability,
+        thinkingSelection: ThinkingSelection,
+      ) => {
+        let accText = '';
+        let accReasoning = '';
+        let lastUsage: MessageUsageMetadata | undefined;
+        try {
+          const adapter = getProviderAdapter(providerId);
+          const res = await adapter.streamChat(
+            {
+              apiKey,
+              baseUrl: account.customBaseUrl,
+              model: modelDef,
+              messages: prepared.messagesToSend,
+              systemPrompt: prepared.systemPromptWithContext,
+              thinkingCapability: capability,
+              thinkingSelection,
+              signal: controller.signal,
+            },
+            (chunk) => {
+              if (chunk.textDelta) accText += chunk.textDelta;
+              if (chunk.reasoningSummaryDelta) accReasoning += chunk.reasoningSummaryDelta;
+              if (chunk.usage) lastUsage = chunk.usage;
+              setCompareSession((prev) => {
+                if (!prev) return prev;
+                return {
+                  ...prev,
+                  [side]: {
+                    ...prev[side],
+                    rawMarkdown: accText,
+                    reasoningSummary: accReasoning || undefined,
+                    usageMetadata: lastUsage,
+                  },
+                };
+              });
+            },
+          );
+
+          const rawUsage = res.usage ?? lastUsage;
+          const turnCost = computeTurnCost(providerId, modelDef.modelId, rawUsage);
+          const enrichedUsage = rawUsage
+            ? {
+                ...rawUsage,
+                exactCostUsd: turnCost.isExact ? turnCost.costUsd : rawUsage.exactCostUsd,
+                estimatedCostUsd: !turnCost.isExact ? turnCost.costUsd : undefined,
+              }
+            : undefined;
+
+          setCompareSession((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              [side]: {
+                ...prev[side],
+                rawMarkdown: res.fullText || accText,
+                reasoningSummary: (res.reasoningSummary || accReasoning) || undefined,
+                usageMetadata: enrichedUsage,
+                apiParameterSnapshot: res.thinkingApiFragment ?? undefined,
+                status: 'complete',
+              },
+            };
+          });
+        } catch (err) {
+          const isAborted = err instanceof ProviderError && err.code === 'aborted';
+          setCompareSession((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              [side]: {
+                ...prev[side],
+                rawMarkdown: accText,
+                status: isAborted ? 'interrupted' : 'error',
+                errorDetails: err instanceof Error ? err.message : String(err),
+              },
+            };
+          });
+        }
+      };
+
+      try {
+        await Promise.all([
+          streamCandidate('left', activeProviderId, accountA, keyA, modelA, capA, thinkA),
+          streamCandidate('right', targetB.providerId, accountB, keyB, modelB, capB, thinkB),
+        ]);
+      } finally {
+        setIsStreaming(false);
+        compareAbortRef.current = null;
+      }
+    },
+    [
+      isStreaming,
+      accounts,
+      activeAccountId,
+      activeProviderId,
+      activeModelId,
+      activeThinkingSelection,
+      activeConversation,
+      activeMessages,
+      activePersonaId,
+      preferences.customPersonas,
+      preferences.defaultSystemPrompt,
+      vault,
+      storage,
+      getModelById,
+      refreshConversationList,
+      pushToast,
+    ],
+  );
+
+  const resolveCompareSession = useCallback(
+    async (choice: 'left' | 'right' | 'both') => {
+      if (!compareSession) return;
+      const conv = await storage.getConversation(compareSession.conversationId);
+      if (!conv) {
+        setCompareSession(null);
+        return;
+      }
+      const existingMsgs = await storage.getMessages(conv.id);
+      let nextSeq =
+        existingMsgs.length > 0 ? Math.max(...existingMsgs.map((m) => m.sequenceIndex)) + 1 : 0;
+
+      const selectedCandidates =
+        choice === 'left'
+          ? [compareSession.left]
+          : choice === 'right'
+            ? [compareSession.right]
+            : [compareSession.left, compareSession.right];
+
+      const now = nowIso();
+      const savedNew: ChatMessage[] = [];
+      for (const cand of selectedCandidates) {
+        const msg: ChatMessage = {
+          id: createId('msg'),
+          conversationId: conv.id,
+          sequenceIndex: nextSeq++,
+          role: 'assistant',
+          rawMarkdown: cand.rawMarkdown || (cand.errorDetails ? `Error: ${cand.errorDetails}` : ''),
+          reasoningSummary: cand.reasoningSummary,
+          providerId: cand.providerId,
+          accountProfileId: cand.accountProfileId,
+          accountLabelSnapshot: cand.accountLabelSnapshot,
+          modelId: cand.modelId,
+          modelDisplayNameSnapshot: cand.modelDisplayNameSnapshot,
+          thinkingConfigUsed: cand.thinkingConfigUsed,
+          apiParameterSnapshot: cand.apiParameterSnapshot,
+          usageMetadata: cand.usageMetadata,
+          status: cand.status === 'streaming' ? 'complete' : cand.status,
+          errorDetails: cand.errorDetails,
+          createdAt: now,
+          updatedAt: now,
+        };
+        await storage.saveMessage(msg);
+        savedNew.push(msg);
+      }
+
+      const finalMsgs = [...existingMsgs, ...savedNew];
+      const lastSaved = savedNew[savedNew.length - 1];
+      const updatedConv: Conversation = {
+        ...conv,
+        messageCount: finalMsgs.length,
+        lastMessagePreview: (lastSaved?.rawMarkdown || conv.lastMessagePreview || '').slice(0, 140),
+        updatedAt: now,
+      };
+      await storage.saveConversation(updatedConv);
+      if (activeConversation?.id === conv.id) {
+        setActiveConversation(updatedConv);
+        setActiveMessages(finalMsgs);
+      }
+      setCompareSession(null);
+      await refreshConversationList();
+      pushToast({
+        kind: 'success',
+        title:
+          choice === 'both'
+            ? 'Kept both model responses in conversation'
+            : `Kept ${selectedCandidates[0].modelDisplayNameSnapshot} response`,
+      });
+    },
+    [compareSession, storage, activeConversation?.id, refreshConversationList, pushToast],
+  );
 
   const regenerateAssistantMessage = useCallback(
     async (assistantMessageId: string) => {
@@ -2608,7 +2991,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCommandPaletteOpen,
     isStreaming,
     contextAssessment,
+    compareSession,
     sendMessage,
+    sendComparePrompt,
+    resolveCompareSession,
+    dismissCompareSession,
     stopGeneration,
     regenerateAssistantMessage,
     switchModelAndRetryMessage,

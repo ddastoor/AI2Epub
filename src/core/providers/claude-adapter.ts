@@ -15,6 +15,10 @@ import {
   type ProviderStreamChunk,
 } from '@/core/providers/provider-adapter';
 import { parseSseStream } from '@/core/providers/sse-parser';
+import {
+  formatMessageTextWithFileAttachments,
+  parseDataUrl,
+} from '@/core/chat/attachment-processor';
 
 const ANTHROPIC_VERSION = '2023-06-01';
 
@@ -51,10 +55,31 @@ export class ClaudeAdapter implements ProviderAdapter {
       model: request.model.modelId,
       max_tokens: maxTokens,
       stream: true,
-      messages: request.messages.map((m) => ({
-        role: m.role,
-        content: m.content,
-      })),
+      messages: request.messages.map((m) => {
+        const text = formatMessageTextWithFileAttachments(m.content, m.attachments);
+        const imageBlocks: Array<Record<string, unknown>> = [];
+        for (const att of m.attachments ?? []) {
+          if (att.kind === 'image' && att.dataUrl) {
+            const parsed = parseDataUrl(att.dataUrl);
+            if (parsed) {
+              imageBlocks.push({
+                type: 'image',
+                source: {
+                  type: 'base64',
+                  media_type: parsed.mimeType,
+                  data: parsed.base64,
+                },
+              });
+            }
+          }
+        }
+        if (imageBlocks.length > 0) {
+          const blocks = [...imageBlocks];
+          if (text) blocks.push({ type: 'text', text });
+          return { role: m.role, content: blocks };
+        }
+        return { role: m.role, content: text };
+      }),
     };
 
     if (request.systemPrompt?.trim()) {

@@ -42,7 +42,10 @@ export function curateMessagesForEpub(
 
   if (settings.skipErroredTurns || settings.bookPolishMode) {
     selected = selected.filter(
-      (m) => m.status !== 'error' && Boolean(m.rawMarkdown && m.rawMarkdown.trim().length > 0),
+      (m) =>
+        m.status !== 'error' &&
+        (Boolean(m.rawMarkdown && m.rawMarkdown.trim().length > 0) ||
+          Boolean(m.attachments && m.attachments.length > 0)),
     );
   }
 

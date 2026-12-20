@@ -15,6 +15,7 @@ import {
   type ProviderStreamChunk,
 } from '@/core/providers/provider-adapter';
 import { parseSseStream } from '@/core/providers/sse-parser';
+import { formatMessageTextWithFileAttachments } from '@/core/chat/attachment-processor';
 
 export class OpenAiAdapter implements ProviderAdapter {
   readonly providerId = 'openai' as const;
@@ -32,10 +33,19 @@ export class OpenAiAdapter implements ProviderAdapter {
     const body: Record<string, unknown> = {
       model: request.model.modelId,
       stream: true,
-      input: request.messages.map((m) => ({
-        role: m.role,
-        content: m.content,
-      })),
+      input: request.messages.map((m) => {
+        const text = formatMessageTextWithFileAttachments(m.content, m.attachments);
+        const images = (m.attachments ?? []).filter((a) => a.kind === 'image' && a.dataUrl);
+        if (images.length > 0) {
+          const parts: Array<Record<string, unknown>> = [];
+          if (text) parts.push({ type: 'input_text', text });
+          for (const img of images) {
+            parts.push({ type: 'input_image', image_url: img.dataUrl });
+          }
+          return { role: m.role, content: parts };
+        }
+        return { role: m.role, content: text };
+      }),
     };
 
     if (request.systemPrompt?.trim()) {

@@ -1,4 +1,4 @@
-import type { ChatMessage, ContextStrategyState, ModelDefinition } from '@/core/types';
+import type { ChatAttachment, ChatMessage, ContextStrategyState, ModelDefinition } from '@/core/types';
 
 export interface ContextAssessment {
   estimatedInputTokens: number;
@@ -12,7 +12,11 @@ export interface ContextAssessment {
 }
 
 export interface PreparedApiContext {
-  messagesToSend: Array<{ role: 'user' | 'assistant'; content: string }>;
+  messagesToSend: Array<{
+    role: 'user' | 'assistant';
+    content: string;
+    attachments?: ChatAttachment[];
+  }>;
   systemPromptWithContext: string;
   omittedMessageCount: number;
   usedStrategy: ContextStrategyState['mode'];
@@ -84,7 +88,9 @@ export function prepareMessagesForApi(
   strategy: ContextStrategyState | undefined,
 ): PreparedApiContext {
   const usable = messages.filter(
-    (m) => (m.role === 'user' || m.role === 'assistant') && m.rawMarkdown.trim().length > 0,
+    (m) =>
+      (m.role === 'user' || m.role === 'assistant') &&
+      (m.rawMarkdown.trim().length > 0 || (m.attachments && m.attachments.length > 0)),
   );
 
   const mode = strategy?.mode ?? 'full';
@@ -107,6 +113,7 @@ export function prepareMessagesForApi(
         messagesToSend: [firstMsg, ...recent].map((m) => ({
           role: m.role as 'user' | 'assistant',
           content: m.rawMarkdown,
+          attachments: m.attachments,
         })),
         systemPromptWithContext: preamble,
         omittedMessageCount: omitted,
@@ -131,6 +138,7 @@ export function prepareMessagesForApi(
       messagesToSend: recentAfterSummary.map((m) => ({
         role: m.role as 'user' | 'assistant',
         content: m.rawMarkdown,
+        attachments: m.attachments,
       })),
       systemPromptWithContext: preamble,
       omittedMessageCount: omitted,
@@ -142,6 +150,7 @@ export function prepareMessagesForApi(
     messagesToSend: usable.map((m) => ({
       role: m.role as 'user' | 'assistant',
       content: m.rawMarkdown,
+      attachments: m.attachments,
     })),
     systemPromptWithContext: systemPrompt.trim(),
     omittedMessageCount: 0,

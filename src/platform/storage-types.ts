@@ -128,3 +128,17 @@ export interface VoiceDictationAdapter {
   stop(): Promise<void>;
   cancel(): Promise<void>;
 }
+
+export interface TtsSpeakOptions {
+  rate?: number;
+  language?: string;
+  onDone?: () => void;
+  onError?: (message: string) => void;
+}
+
+export interface TextToSpeechAdapter {
+  readonly platform: 'web' | 'android';
+  isSupported(): Promise<boolean>;
+  speak(text: string, options?: TtsSpeakOptions): Promise<void>;
+  stop(): Promise<void>;
+}

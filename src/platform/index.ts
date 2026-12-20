@@ -3,17 +3,20 @@ import type {
   CredentialVaultAdapter,
   EpubDeliveryAdapter,
   PlatformStorageAdapter,
+  TextToSpeechAdapter,
   VoiceDictationAdapter,
 } from '@/platform/storage-types';
 import {
   AndroidEpubDelivery,
   AndroidKeystoreVault,
   AndroidSqliteStorage,
+  AndroidTextToSpeech,
   AndroidVoiceDictation,
 } from '@/platform/android/capacitor-plugins';
 import { WebEpubDelivery } from '@/platform/web/web-delivery';
 import { WebVoiceDictation } from '@/platform/web/web-dictation';
 import { WebIndexedDbStorage } from '@/platform/web/web-storage';
+import { WebTextToSpeech } from '@/platform/web/web-tts';
 import { WebCredentialVault } from '@/platform/web/web-vault';
 
 export interface PlatformServices {
@@ -22,6 +25,7 @@ export interface PlatformServices {
   readonly vault: CredentialVaultAdapter;
   readonly delivery: EpubDeliveryAdapter;
   readonly dictation: VoiceDictationAdapter;
+  readonly tts: TextToSpeechAdapter;
 }
 
 let cachedServices: PlatformServices | null = null;
@@ -41,6 +45,7 @@ export function getPlatformServices(): PlatformServices {
         vault: new AndroidKeystoreVault(),
         delivery: new AndroidEpubDelivery(),
         dictation: new AndroidVoiceDictation(),
+        tts: new AndroidTextToSpeech(),
       }
     : {
         isAndroidNative: false,
@@ -48,6 +53,7 @@ export function getPlatformServices(): PlatformServices {
         vault: new WebCredentialVault(),
         delivery: new WebEpubDelivery(),
         dictation: new WebVoiceDictation(),
+        tts: new WebTextToSpeech(),
       };
 
   return cachedServices;

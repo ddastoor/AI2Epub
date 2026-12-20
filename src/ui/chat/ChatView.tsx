@@ -7,16 +7,19 @@ import {
   ChevronDown,
   ChevronRight,
   Coins,
+  Columns2,
   Copy,
   Edit3,
   ExternalLink,
   FileText,
   GitBranch,
+  Image as ImageIcon,
   KeyRound,
   ListTree,
   Maximize2,
   Mic,
   MicOff,
+  Paperclip,
   Pencil,
   Pin,
   Quote,
@@ -26,10 +29,13 @@ import {
   Square,
   Star,
   Trash2,
+  Volume2,
+  VolumeX,
   Wand2,
   X,
 } from 'lucide-react';
-import type { AccountProfile, ChatMessage } from '@/core/types';
+import type { AccountProfile, ChatAttachment, ChatMessage, ProviderId } from '@/core/types';
+import { processAttachmentFile } from '@/core/chat/attachment-processor';
 import { renderChatMarkdownToHtml } from '@/core/chat/markdown-ui';
 import {
   clearUnsentDraft,
@@ -42,8 +48,10 @@ import {
 } from '@/core/chat/productivity-helpers';
 import {
   formatThinkingSelectionShort,
+  PROVIDER_LIST,
   PROVIDERS,
 } from '@/core/models/capability-registry';
+import { formatBytes } from '@/core/utils/ids';
 import { formatUsd, PROVIDER_BILLING_URLS } from '@/core/usage/pricing-and-usage';
 import { useApp } from '@/core/store/AppContext';
 import { getPlatformServices } from '@/platform';
@@ -92,6 +100,10 @@ const MessageBubble: React.FC<{
   accounts: AccountProfile[];
   isStreaming: boolean;
   readerMode: boolean;
+  isSpeakingThis: boolean;
+  ttsRate: number;
+  onToggleSpeak: (msg: ChatMessage) => void;
+  onCycleTtsRate: () => void;
   onRegenerate: (id: string) => void;
   onSwitchAndRetry: (id: string, replacementModelId: string) => void;
   onSwitchAccountAndRetry: (id: string, backupAccountId: string) => void;
@@ -104,6 +116,10 @@ const MessageBubble: React.FC<{
   accounts,
   isStreaming,
   readerMode,
+  isSpeakingThis,
+  ttsRate,
+  onToggleSpeak,
+  onCycleTtsRate,
   onRegenerate,
   onSwitchAndRetry,
   onSwitchAccountAndRetry,
@@ -299,7 +315,39 @@ const MessageBubble: React.FC<{
             </div>
           </div>
         ) : (
-          <div>
+          <div className="space-y-2.5">
+            {msg.attachments && msg.attachments.length > 0 && (
+              <div className="flex flex-wrap gap-2" data-testid="message-attachments-list">
+                {msg.attachments.map((att) =>
+                  att.kind === 'image' && att.dataUrl ? (
+                    <figure
+                      key={att.id}
+                      className="rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--surface-card)] max-w-[220px]"
+                    >
+                      <img
+                        src={att.dataUrl}
+                        alt={att.name}
+                        className="max-h-40 w-auto object-contain block"
+                      />
+                      <figcaption className="px-2 py-1 text-[11px] text-[var(--text-secondary)] truncate">
+                        {att.name}
+                      </figcaption>
+                    </figure>
+                  ) : (
+                    <div
+                      key={att.id}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] text-xs text-[var(--text-primary)]"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                      <span className="truncate max-w-[180px] font-medium">{att.name}</span>
+                      <span className="text-[11px] text-[var(--text-secondary)]">
+                        ({formatBytes(att.sizeBytes)})
+                      </span>
+                    </div>
+                  ),
+                )}
+              </div>
+            )}
             {msg.rawMarkdown ? (
               <MessageMarkdownBody markdown={msg.rawMarkdown} />
             ) : msg.status === 'streaming' ? (
@@ -420,6 +468,40 @@ const MessageBubble: React.FC<{
                 )}
                 <span>{copiedMode === 'rich' ? 'Copied' : 'Docs'}</span>
               </button>
+
+              {msg.status === 'complete' && msg.rawMarkdown.trim().length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onToggleSpeak(msg)}
+                    title={isSpeakingThis ? 'Stop reading aloud' : 'Read reply aloud (Text-to-Speech)'}
+                    data-testid="tts-speak-btn"
+                    className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs cursor-pointer ${
+                      isSpeakingThis
+                        ? 'text-indigo-600 dark:text-indigo-300 bg-indigo-500/12 font-semibold'
+                        : 'text-[var(--text-secondary)] hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-500/10'
+                    }`}
+                  >
+                    {isSpeakingThis ? (
+                      <VolumeX className="w-3.5 h-3.5" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isSpeakingThis ? 'Stop' : 'Listen'}</span>
+                  </button>
+                  {isSpeakingThis && (
+                    <button
+                      type="button"
+                      onClick={onCycleTtsRate}
+                      title="Change speech speed"
+                      data-testid="tts-rate-btn"
+                      className="px-1.5 py-1 rounded-md text-[11px] font-mono bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 cursor-pointer"
+                    >
+                      {ttsRate}x
+                    </button>
+                  )}
+                </>
+              )}
             </>
           )}
 
@@ -506,12 +588,17 @@ export const ChatView: React.FC = () => {
     editions,
     isStreaming,
     contextAssessment,
+    compareSession,
     models,
+    getModelsForProvider,
     activePersonaId,
     setConversationPersona,
     readerMode,
     setReaderMode,
     sendMessage,
+    sendComparePrompt,
+    resolveCompareSession,
+    dismissCompareSession,
     stopGeneration,
     regenerateAssistantMessage,
     switchModelAndRetryMessage,
@@ -568,6 +655,42 @@ export const ChatView: React.FC = () => {
   }, [activeMessages]);
 
   const [draft, setDraft] = useState(() => loadUnsentDraft(activeConversation?.id));
+  const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Read-Aloud Text-to-Speech state
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const [ttsRate, setTtsRate] = useState<number>(1.0);
+
+  // Side-by-Side Model Compare Mode state
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareProviderB, setCompareProviderB] = useState<ProviderId>('claude');
+  const [compareAccountBId, setCompareAccountBId] = useState<string | undefined>(undefined);
+  const [compareModelBId, setCompareModelBId] = useState<string>('claude-sonnet-4-6');
+
+  const compareAccountsForB = useMemo(
+    () => accounts.filter((a) => a.providerId === compareProviderB),
+    [accounts, compareProviderB],
+  );
+  const compareModelsForB = useMemo(
+    () => getModelsForProvider(compareProviderB, compareAccountBId),
+    [getModelsForProvider, compareProviderB, compareAccountBId],
+  );
+
+  // Keep Compare Model B synced to valid account & model when switching providers
+  useEffect(() => {
+    const validAcct = compareAccountsForB.find((a) => a.id === compareAccountBId) ?? compareAccountsForB[0];
+    if (validAcct?.id !== compareAccountBId) {
+      setCompareAccountBId(validAcct?.id);
+    }
+  }, [compareAccountsForB, compareAccountBId]);
+
+  useEffect(() => {
+    if (compareModelsForB.length > 0 && !compareModelsForB.some((m) => m.modelId === compareModelBId)) {
+      setCompareModelBId(compareModelsForB[0].modelId);
+    }
+  }, [compareModelsForB, compareModelBId]);
+
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [confirmDeleteActive, setConfirmDeleteActive] = useState(false);
@@ -617,13 +740,86 @@ export const ChatView: React.FC = () => {
 
   const isDictating = dictationState !== 'idle';
 
-  // Always release microphone resources if user navigates away or unmounts ChatView
+  // Always release microphone & TTS resources if user navigates away or unmounts ChatView
   useEffect(() => {
     return () => {
       dictationCancelledRef.current = true;
       getPlatformServices().dictation.cancel().catch(() => {});
+      getPlatformServices().tts.stop().catch(() => {});
     };
   }, []);
+
+  const handleToggleSpeak = async (msg: ChatMessage) => {
+    const { tts } = getPlatformServices();
+    if (speakingMessageId === msg.id) {
+      await tts.stop();
+      setSpeakingMessageId(null);
+      return;
+    }
+    const supported = await tts.isSupported();
+    if (!supported) {
+      pushToast({
+        kind: 'warning',
+        title: 'Read-Aloud not supported on this device',
+        detail: 'Your browser does not expose Web Speech Synthesis.',
+      });
+      return;
+    }
+    const plainText = markdownToPlainText(msg.rawMarkdown);
+    if (!plainText) return;
+    setSpeakingMessageId(msg.id);
+    await tts.speak(plainText, {
+      rate: ttsRate,
+      onDone: () => setSpeakingMessageId((curr) => (curr === msg.id ? null : curr)),
+      onError: (errMsg) => {
+        setSpeakingMessageId(null);
+        pushToast({ kind: 'warning', title: 'Read-Aloud', detail: errMsg });
+      },
+    });
+  };
+
+  const handleCycleTtsRate = () => {
+    const nextRate = ttsRate === 1.0 ? 1.25 : ttsRate === 1.25 ? 1.5 : 1.0;
+    setTtsRate(nextRate);
+    if (speakingMessageId) {
+      const targetMsg = activeMessages.find((m) => m.id === speakingMessageId);
+      if (targetMsg) {
+        const plain = markdownToPlainText(targetMsg.rawMarkdown);
+        void getPlatformServices().tts.speak(plain, {
+          rate: nextRate,
+          onDone: () => setSpeakingMessageId((curr) => (curr === targetMsg.id ? null : curr)),
+        });
+      }
+    }
+  };
+
+  const handleFilesSelected = async (files: FileList | File[]) => {
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    const processed: ChatAttachment[] = [];
+    for (const file of list.slice(0, 6)) {
+      try {
+        processed.push(await processAttachmentFile(file));
+      } catch (err) {
+        pushToast({
+          kind: 'warning',
+          title: `Could not attach "${file.name}"`,
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    if (processed.length > 0) {
+      setPendingAttachments((prev) => [...prev, ...processed].slice(0, 6));
+    }
+  };
+
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData?.files ?? []);
+    if (files.length > 0) {
+      e.preventDefault();
+      void handleFilesSelected(files);
+    }
+  };
 
   const handleToggleDictation = async () => {
     const { dictation } = getPlatformServices();
@@ -720,10 +916,24 @@ export const ChatView: React.FC = () => {
       setDictationLivePreview('');
     }
     const text = draft.trim();
-    if (!text || isStreaming) return;
+    const atts = pendingAttachments;
+    if ((!text && atts.length === 0) || isStreaming) return;
     setDraft('');
+    setPendingAttachments([]);
     clearUnsentDraft(activeConversation?.id);
-    await sendMessage(text);
+    if (compareMode) {
+      await sendComparePrompt(
+        text,
+        {
+          providerId: compareProviderB,
+          accountId: compareAccountBId,
+          modelId: compareModelBId,
+        },
+        atts,
+      );
+    } else {
+      await sendMessage(text, atts);
+    }
   };
 
   const handleQuoteSelectedText = () => {
@@ -778,6 +988,21 @@ export const ChatView: React.FC = () => {
               ))}
             </select>
 
+            <button
+              type="button"
+              onClick={() => setCompareMode((v) => !v)}
+              data-testid="compare-mode-toggle-btn"
+              title="Toggle Side-by-Side Model Compare Mode"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                compareMode
+                  ? 'bg-indigo-600/15 border-indigo-500 text-indigo-700 dark:text-indigo-300'
+                  : 'border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-indigo-400'
+              }`}
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Compare</span>
+            </button>
+
             {activeConversation && conversationEditionsCount > 0 && (
               <button
                 type="button"
@@ -811,6 +1036,61 @@ export const ChatView: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Side-by-Side Compare Model B Picker Bar */}
+        {compareMode && (
+          <div
+            data-testid="compare-model-b-bar"
+            className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-indigo-500/8 border border-indigo-500/30 text-xs"
+          >
+            <span className="inline-flex items-center gap-1 font-semibold text-indigo-700 dark:text-indigo-300 shrink-0">
+              <Columns2 className="w-3.5 h-3.5" />
+              <span>Compare vs Model B:</span>
+            </span>
+            <select
+              value={compareProviderB}
+              onChange={(e) => setCompareProviderB(e.target.value as ProviderId)}
+              data-testid="compare-provider-b-select"
+              className="px-2 py-1 rounded-lg bg-[var(--surface-card)] border border-[var(--border-subtle)] text-xs"
+            >
+              {PROVIDER_LIST.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.shortName}
+                </option>
+              ))}
+            </select>
+            {compareAccountsForB.length > 0 ? (
+              <select
+                value={compareAccountBId || ''}
+                onChange={(e) => setCompareAccountBId(e.target.value)}
+                data-testid="compare-account-b-select"
+                className="px-2 py-1 rounded-lg bg-[var(--surface-card)] border border-[var(--border-subtle)] text-xs max-w-[150px]"
+              >
+                {compareAccountsForB.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="text-amber-600 dark:text-amber-400">
+                No {PROVIDERS[compareProviderB].shortName} key configured
+              </span>
+            )}
+            <select
+              value={compareModelBId}
+              onChange={(e) => setCompareModelBId(e.target.value)}
+              data-testid="compare-model-b-select"
+              className="px-2 py-1 rounded-lg bg-[var(--surface-card)] border border-[var(--border-subtle)] text-xs max-w-[220px]"
+            >
+              {compareModelsForB.map((m) => (
+                <option key={m.compositeId} value={m.modelId}>
+                  {m.displayName}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         {activeConversation && (
           <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-secondary)]">
@@ -996,11 +1276,13 @@ export const ChatView: React.FC = () => {
         </div>
       )}
 
+      {/* Messages viewport wrapper so slide-out Outline never overlaps the chat header */}
+      <div className="relative flex-1 min-h-0 flex flex-col">
       {/* Slide-out Questions Outline Panel */}
       {outlineOpen && !readerMode && userQuestions.length > 0 && (
         <aside
           data-testid="questions-outline-panel"
-          className="absolute right-3 top-28 z-30 w-72 max-w-[85vw] max-h-[60vh] flex flex-col rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] shadow-2xl overflow-hidden"
+          className="absolute right-3 top-2 z-30 w-72 max-w-[85vw] max-h-[60vh] flex flex-col rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] shadow-2xl overflow-hidden"
         >
           <div className="flex items-center justify-between px-3.5 py-2.5 bg-[var(--surface-elevated)] border-b border-[var(--border-subtle)] text-xs font-semibold">
             <span className="flex items-center gap-1.5">
@@ -1136,6 +1418,10 @@ export const ChatView: React.FC = () => {
                   accounts={accounts}
                   isStreaming={isStreaming}
                   readerMode={readerMode}
+                  isSpeakingThis={speakingMessageId === msg.id}
+                  ttsRate={ttsRate}
+                  onToggleSpeak={handleToggleSpeak}
+                  onCycleTtsRate={handleCycleTtsRate}
                   onRegenerate={regenerateAssistantMessage}
                   onSwitchAndRetry={switchModelAndRetryMessage}
                   onSwitchAccountAndRetry={switchAccountAndRetryMessage}
@@ -1145,6 +1431,106 @@ export const ChatView: React.FC = () => {
                   onDelete={deleteSingleMessage}
                 />
               ))}
+
+              {/* Side-by-Side Live Model Comparison Panel */}
+              {compareSession && (
+                <div
+                  data-testid="compare-results-panel"
+                  className="rounded-2xl border-2 border-indigo-500/45 bg-[var(--surface-card)] p-4 space-y-3 shadow-sm"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                      <Columns2 className="w-4 h-4" />
+                      <span>Side-by-Side Model Comparison</span>
+                    </span>
+                    <span className="text-[var(--text-secondary)]">
+                      Choose which answer to save to your conversation (and future EPUBs)
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {(
+                      [
+                        { side: 'left', label: 'Model A', cand: compareSession.left },
+                        { side: 'right', label: 'Model B', cand: compareSession.right },
+                      ] as const
+                    ).map(({ side, label, cand }) => (
+                      <div
+                        key={side}
+                        data-testid={`compare-card-${side}`}
+                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-3.5 flex flex-col gap-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-xs border-b border-[var(--border-subtle)] pb-2">
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            {label}: {PROVIDERS[cand.providerId].shortName} ·{' '}
+                            {cand.modelDisplayNameSnapshot}
+                          </span>
+                          {cand.usageMetadata && (
+                            <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
+                              {cand.usageMetadata.exactCostUsd !== undefined
+                                ? formatUsd(cand.usageMetadata.exactCostUsd)
+                                : cand.usageMetadata.estimatedCostUsd !== undefined
+                                  ? `~${formatUsd(cand.usageMetadata.estimatedCostUsd)}`
+                                  : ''}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-sm max-h-96 overflow-y-auto">
+                          {cand.rawMarkdown ? (
+                            <MessageMarkdownBody markdown={cand.rawMarkdown} />
+                          ) : cand.status === 'streaming' ? (
+                            <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)] py-3">
+                              <span className="w-2 h-2 rounded-full bg-indigo-500 animate-pulse" />
+                              <span>Streaming {cand.modelDisplayNameSnapshot}...</span>
+                            </div>
+                          ) : (
+                            <div className="text-xs text-rose-600 dark:text-rose-400">
+                              {cand.errorDetails || 'No response produced.'}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {!isStreaming && (
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                      <button
+                        type="button"
+                        onClick={dismissCompareSession}
+                        data-testid="compare-discard-btn"
+                        className="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+                      >
+                        Discard
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => resolveCompareSession('left')}
+                        data-testid="compare-keep-left-btn"
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Keep Left ({compareSession.left.modelDisplayNameSnapshot})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => resolveCompareSession('right')}
+                        data-testid="compare-keep-right-btn"
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Keep Right ({compareSession.right.modelDisplayNameSnapshot})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => resolveCompareSession('both')}
+                        data-testid="compare-keep-both-btn"
+                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Keep Both (Comparative Turn)
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* One-Tap Follow-Up Prompt Chips below the latest completed assistant reply */}
               {!readerMode &&
@@ -1172,6 +1558,7 @@ export const ChatView: React.FC = () => {
           )}
           <div ref={scrollEndRef} />
         </div>
+      </div>
       </div>
 
       {!readerMode && (
@@ -1354,16 +1741,83 @@ export const ChatView: React.FC = () => {
             </div>
           )}
 
+          {/* Pending Multimodal Attachments Preview Strip */}
+          {pendingAttachments.length > 0 && (
+            <div
+              data-testid="pending-attachments-strip"
+              className="flex flex-wrap items-center gap-2 px-2 py-1.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)]"
+            >
+              {pendingAttachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="inline-flex items-center gap-1.5 pl-1.5 pr-2 py-1 rounded-lg bg-[var(--surface-card)] border border-[var(--border-subtle)] text-xs"
+                >
+                  {att.kind === 'image' && att.dataUrl ? (
+                    <img
+                      src={att.dataUrl}
+                      alt={att.name}
+                      className="w-7 h-7 object-cover rounded shrink-0"
+                    />
+                  ) : att.kind === 'image' ? (
+                    <ImageIcon className="w-4 h-4 text-indigo-500 shrink-0" />
+                  ) : (
+                    <FileText className="w-4 h-4 text-indigo-500 shrink-0" />
+                  )}
+                  <span className="truncate max-w-[140px] font-medium">{att.name}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPendingAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                    }
+                    aria-label={`Remove ${att.name}`}
+                    className="p-0.5 rounded hover:bg-rose-500/15 hover:text-rose-600 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <div className="flex items-end gap-2 rounded-2xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 p-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/*,.pdf,.txt,.md,.markdown,.json,.csv,.ts,.tsx,.js,.jsx,.py,.java,.kt,.go,.rs,.c,.cpp,.h,.html,.css,.xml,.yaml,.yml,.sh,.sql,.log"
+              data-testid="chat-attach-input"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) {
+                  void handleFilesSelected(e.target.files);
+                  e.target.value = '';
+                }
+              }}
+            />
+            {!isStreaming && (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                aria-label="Attach image, PDF, or code file"
+                title="Attach image, screenshot, PDF, or code/text file"
+                data-testid="chat-attach-btn"
+                className="p-2.5 rounded-xl shrink-0 border border-[var(--border-subtle)] bg-[var(--surface-card)] text-[var(--text-secondary)] hover:text-indigo-600 dark:hover:text-indigo-400 hover:border-indigo-400 transition-colors cursor-pointer"
+              >
+                <Paperclip className="w-5 h-5" />
+              </button>
+            )}
             <textarea
               ref={composerRef}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={handleKeyDown}
+              onPaste={handleComposerPaste}
               placeholder={
                 isDictating
                   ? 'Speak now — words appear here automatically...'
-                  : 'Ask anything or tap the mic to dictate...'
+                  : compareMode
+                    ? 'Ask once — both models reply side-by-side...'
+                    : 'Ask anything, paste an image, or tap the mic...'
               }
               rows={2}
               data-testid="chat-composer-input"
@@ -1403,12 +1857,12 @@ export const ChatView: React.FC = () => {
             ) : (
               <button
                 type="submit"
-                disabled={!draft.trim()}
+                disabled={!draft.trim() && pendingAttachments.length === 0}
                 data-testid="chat-send-btn"
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-sm font-semibold shrink-0 cursor-pointer"
               >
                 <Send className="w-4 h-4" />
-                <span>Send</span>
+                <span>{compareMode ? 'Compare' : 'Send'}</span>
               </button>
             )}
           </div>

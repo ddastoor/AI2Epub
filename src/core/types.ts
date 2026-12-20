@@ -184,6 +184,18 @@ export interface MessageUsageMetadata {
 
 export type MessageStatus = 'streaming' | 'complete' | 'interrupted' | 'error';
 
+export interface ChatAttachment {
+  id: string;
+  kind: 'image' | 'text_file' | 'pdf_text';
+  name: string;
+  mimeType: string;
+  /** Data URL (`data:image/...;base64,...`) for image attachments */
+  dataUrl?: string;
+  /** Extracted UTF-8 text content for text/code/markdown/PDF files */
+  extractedText?: string;
+  sizeBytes: number;
+}
+
 export interface ChatMessage {
   id: string;
   conversationId: string;
@@ -191,6 +203,8 @@ export interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   /** Complete original unmodified Markdown/text content */
   rawMarkdown: string;
+  /** Optional local multimodal/file attachments associated with this message */
+  attachments?: ChatAttachment[];
   /** Optional provider-returned public reasoning summary (never claimed to be full private CoT) */
   reasoningSummary?: string;
   providerId?: ProviderId;

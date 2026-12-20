@@ -939,4 +939,81 @@ describe('Universal EPUB 3 Standards Compliance & Cross-Reader Compatibility Sui
     expect(unpackedPages.some((p) => p.title.includes('Zero-Trust WireGuard Mesh'))).toBe(true);
     expect(unpackedPages.some((p) => p.title.includes('Appendix'))).toBe(true);
   });
+
+  it('embeds real multimodal image attachments into OEBPS/images/ and passes W3C EPUBCheck with 0 errors', async () => {
+    const tinyPngB64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+    const ts = '2026-12-20T12:00:00.000Z';
+    const conv: Conversation = {
+      id: 'conv_multimodal_epub',
+      title: 'Visual Architecture Review',
+      activeProviderId: 'gemini',
+      activeModelId: 'gemini-3-flash-preview',
+      messageCount: 2,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+    const msgs: ChatMessage[] = [
+      {
+        id: 'mm1',
+        conversationId: conv.id,
+        sequenceIndex: 0,
+        role: 'user',
+        rawMarkdown: 'Review the attached system sketch and specification notes.',
+        attachments: [
+          {
+            id: 'att_img_1',
+            kind: 'image',
+            name: 'system-sketch.png',
+            mimeType: 'image/png',
+            dataUrl: `data:image/png;base64,${tinyPngB64}`,
+            sizeBytes: 68,
+          },
+          {
+            id: 'att_pdf_1',
+            kind: 'pdf_text',
+            name: 'spec-notes.pdf',
+            mimeType: 'application/pdf',
+            extractedText: 'Extracted PDF specification text.',
+            sizeBytes: 512,
+          },
+        ],
+        status: 'complete',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      {
+        id: 'mm2',
+        conversationId: conv.id,
+        sequenceIndex: 1,
+        role: 'assistant',
+        providerId: 'gemini',
+        modelId: 'gemini-3-flash-preview',
+        rawMarkdown: 'The attached sketch cleanly separates ingestion and storage layers.',
+        status: 'complete',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+    ];
+
+    const artifact = await generateValidatedEpub(conv, msgs, {
+      ...createDefaultEpubSettings(conv, 'Multimodal QA', 0),
+      chapterMode: 'continuous',
+    });
+    expect(artifact.validation.valid).toBe(true);
+    const entries = readZipArchive(artifact.epubBytes);
+    expect(entries.some((e) => e.path === 'OEBPS/images/attach-001.png')).toBe(true);
+    const ch1 = new TextDecoder('utf-8').decode(
+      entries.find((e) => e.path === 'OEBPS/chapters/chapter-001.xhtml')!.data,
+    );
+    expect(ch1).toContain('../images/attach-001.png');
+    expect(ch1).toContain('Attached PDF: spec-notes.pdf');
+
+    const mmPath = path.join(outDir, 'multimodal-attachments.epub');
+    fs.writeFileSync(mmPath, artifact.epubBytes);
+    const check = runEpubCheck(mmPath);
+    expect(check.ok, `EPUBCheck failed on multimodal EPUB:\n${check.output}`).toBe(true);
+    expect(check.output).not.toMatch(/\bERROR\(/);
+    expect(check.output).not.toMatch(/\bWARNING\(/);
+  });
 });

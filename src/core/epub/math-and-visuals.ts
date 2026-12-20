@@ -21,7 +21,7 @@ const mjDocument = mathjax.document('', {
 
 export interface RenderedVisualAsset {
   filename: string; // e.g., "images/visual-001.svg" or "images/visual-001.png"
-  mediaType: 'image/svg+xml' | 'image/png';
+  mediaType: 'image/svg+xml' | 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
   bytes: Uint8Array;
   altText: string;
   isBlock: boolean;

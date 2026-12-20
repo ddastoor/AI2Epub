@@ -15,6 +15,10 @@ import {
   type ProviderStreamChunk,
 } from '@/core/providers/provider-adapter';
 import { parseSseStream } from '@/core/providers/sse-parser';
+import {
+  formatMessageTextWithFileAttachments,
+  parseDataUrl,
+} from '@/core/chat/attachment-processor';
 
 export class GeminiAdapter implements ProviderAdapter {
   readonly providerId = 'gemini' as const;
@@ -41,10 +45,33 @@ export class GeminiAdapter implements ProviderAdapter {
     }
 
     const body: Record<string, unknown> = {
-      contents: request.messages.map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
-      })),
+      contents: request.messages.map((m) => {
+        const text = formatMessageTextWithFileAttachments(m.content, m.attachments);
+        const parts: Array<Record<string, unknown>> = [];
+        if (text) {
+          parts.push({ text });
+        }
+        for (const att of m.attachments ?? []) {
+          if (att.kind === 'image' && att.dataUrl) {
+            const parsed = parseDataUrl(att.dataUrl);
+            if (parsed) {
+              parts.push({
+                inlineData: {
+                  mimeType: parsed.mimeType,
+                  data: parsed.base64,
+                },
+              });
+            }
+          }
+        }
+        if (parts.length === 0) {
+          parts.push({ text: '' });
+        }
+        return {
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts,
+        };
+      }),
     };
 
     if (request.systemPrompt?.trim()) {

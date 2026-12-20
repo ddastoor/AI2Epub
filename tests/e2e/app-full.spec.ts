@@ -659,6 +659,97 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
     const zipDl = await zipDlPromise;
     expect(zipDl.suggestedFilename()).toMatch(/\.zip$/);
 
+    // 19. Verify v2.2.0 Multimodal Attachments, Side-by-Side Model Compare Mode & Read-Aloud TTS
+    await freshPage.getByTestId('nav-new-chat').click();
+    await freshPage.getByTestId('model-selector-trigger').click();
+    await freshPage.getByTestId('select-provider-gemini').click();
+    await freshPage.getByTestId('selector-model-dropdown').selectOption('gemini-3-flash-preview');
+    await freshPage.getByTestId('model-selector-done').click();
+
+    // Attach a real 1x1 PNG image + TypeScript code file and send to Gemini
+    const tinyPngBuf = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+      'base64',
+    );
+    await freshPage.getByTestId('chat-attach-input').setInputFiles([
+      { name: 'arch-diagram.png', mimeType: 'image/png', buffer: tinyPngBuf },
+      { name: 'snippet.ts', mimeType: 'text/plain', buffer: Buffer.from('export const x = 42;') },
+    ]);
+    await expect(freshPage.getByTestId('pending-attachments-strip')).toContainText('arch-diagram.png');
+    await expect(freshPage.getByTestId('pending-attachments-strip')).toContainText('snippet.ts');
+    await freshPage.getByTestId('chat-composer-input').fill('Explain this attached image and code.');
+    await freshPage.getByTestId('chat-send-btn').click();
+    await expect(freshPage.getByTestId('chat-message-assistant').first()).toContainText('Gemini Response');
+    await expect(freshPage.getByTestId('message-attachments-list')).toContainText('arch-diagram.png');
+
+    // Verify Gemini received native inlineData image part & extracted code text over the wire!
+    const lastGemCall = freshMocks.calls
+      .filter((c) => c.provider === 'gemini' && c.method === 'POST')
+      .pop();
+    const gemContentsStr = JSON.stringify(lastGemCall?.body?.contents ?? []);
+    expect(gemContentsStr).toContain('inlineData');
+    expect(gemContentsStr).toContain('export const x = 42;');
+
+    // Test Read-Aloud Text-to-Speech (mock speechSynthesis cleanly)
+    await freshPage.evaluate(() => {
+      const spoken: string[] = [];
+      (window as unknown as Record<string, unknown>).__spokenTexts = spoken;
+      Object.defineProperty(window, 'speechSynthesis', {
+        configurable: true,
+        value: {
+          cancel: () => {},
+          speak: (u: { text: string }) => {
+            spoken.push(u.text);
+          },
+        },
+      });
+      (window as unknown as Record<string, unknown>).SpeechSynthesisUtterance = class {
+        text: string;
+        rate = 1;
+        lang = '';
+        onend: (() => void) | null = null;
+        onerror: ((e: { error: string }) => void) | null = null;
+        constructor(t: string) {
+          this.text = t;
+        }
+      };
+    });
+    await freshPage.getByTestId('chat-message-assistant').first().getByTestId('tts-speak-btn').click();
+    await expect(freshPage.getByTestId('tts-rate-btn')).toHaveText('1x');
+    await freshPage.getByTestId('tts-rate-btn').click();
+    await expect(freshPage.getByTestId('tts-rate-btn')).toHaveText('1.25x');
+    const spokenCount = await freshPage.evaluate(
+      () => ((window as unknown as Record<string, string[]>).__spokenTexts || []).length,
+    );
+    expect(spokenCount).toBeGreaterThan(0);
+    await freshPage.getByTestId('chat-message-assistant').first().getByTestId('tts-speak-btn').click();
+    await expect(freshPage.getByTestId('tts-rate-btn')).toHaveCount(0);
+
+    // Side-by-Side Model Compare Mode: Gemini (Left) vs Claude (Right) -> Keep Both!
+    await freshPage.getByTestId('compare-mode-toggle-btn').click();
+    await expect(freshPage.getByTestId('compare-model-b-bar')).toBeVisible();
+    await freshPage.getByTestId('compare-provider-b-select').selectOption('claude');
+    await freshPage.getByTestId('chat-composer-input').fill('Compare Gemini and Claude perspectives.');
+    await freshPage.getByTestId('chat-send-btn').click();
+    await expect(freshPage.getByTestId('compare-results-panel')).toBeVisible();
+    await expect(freshPage.getByTestId('compare-card-left')).toContainText('Gemini Response');
+    await expect(freshPage.getByTestId('compare-card-right')).toContainText('Claude Continuation');
+    await freshPage.getByTestId('compare-keep-both-btn').click();
+    await expect(freshPage.getByTestId('compare-results-panel')).toHaveCount(0);
+    // 1 initial assistant turn + 2 kept comparative turns = 3 assistant replies!
+    await expect(freshPage.getByTestId('chat-message-assistant')).toHaveCount(3);
+
+    // Export the multimodal + comparative conversation as EPUB & validate with W3C EPUBCheck!
+    await freshPage.getByTestId('export-epub-btn').click();
+    await freshPage.getByTestId('epub-generate-submit-btn').click();
+    await expect(freshPage.getByTestId('epub-created-success')).toBeVisible();
+    const dlMmPromise = freshPage.waitForEvent('download');
+    await freshPage.getByTestId('epub-download-btn').click();
+    const dlMm = await dlMmPromise;
+    const dlMmPath = path.join(os.tmpdir(), `e2e-mm-compare-${Date.now()}.epub`);
+    await dlMm.saveAs(dlMmPath);
+    assertValidEpubWithEpubCheck(dlMmPath);
+
     await freshPage.close();
   });
 });

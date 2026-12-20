@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -75,6 +75,8 @@ export const EpubCustomizerModal: React.FC = () => {
   const [generatingAppendix, setGeneratingAppendix] = useState(false);
   const [createdArtifact, setCreatedArtifact] = useState<GeneratedEpubArtifact | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const prefsRef = useRef(preferences);
+  prefsRef.current = preferences;
 
   useEffect(() => {
     if (!epubModalConversationId) {
@@ -90,6 +92,7 @@ export const EpubCustomizerModal: React.FC = () => {
 
     let alive = true;
     const { storage } = getPlatformServices();
+    const currentPrefs = prefsRef.current;
 
     if (epubModalAnthologyIds.length >= 2) {
       Promise.all(
@@ -113,9 +116,9 @@ export const EpubCustomizerModal: React.FC = () => {
         setSelectedTurnIds(new Set(allMsgs.map((m) => m.id)));
         const defaults = createDefaultEpubSettings(
           valid[0].conv,
-          preferences.defaultAuthorName,
+          currentPrefs.defaultAuthorName,
           0,
-          preferences.lastEpubSettings,
+          currentPrefs.lastEpubSettings,
         );
         setSettings({
           ...defaults,
@@ -144,9 +147,9 @@ export const EpubCustomizerModal: React.FC = () => {
         setSettings(
           createDefaultEpubSettings(
             conv,
-            preferences.defaultAuthorName,
+            currentPrefs.defaultAuthorName,
             existingEds.length,
-            preferences.lastEpubSettings,
+            currentPrefs.lastEpubSettings,
           ),
         );
         setChapterBreaks(computeAutoLogicalChapterBreaks(msgs));
@@ -158,12 +161,7 @@ export const EpubCustomizerModal: React.FC = () => {
     return () => {
       alive = false;
     };
-  }, [
-    epubModalConversationId,
-    epubModalAnthologyIds,
-    preferences.defaultAuthorName,
-    preferences.lastEpubSettings,
-  ]);
+  }, [epubModalConversationId, epubModalAnthologyIds]);
 
   const activeAccount = useMemo(
     () => accounts.find((a) => a.id === activeAccountId) ?? accounts[0],
