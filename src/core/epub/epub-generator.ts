@@ -64,8 +64,17 @@ export function createDefaultEpubSettings(
 export async function generateValidatedEpub(
   conversation: Conversation,
   allPersistedMessages: ChatMessage[],
-  settings: EpubExportSettings,
+  rawSettings: EpubExportSettings,
 ): Promise<GeneratedEpubArtifact> {
+  const settings: EpubExportSettings = {
+    ...rawSettings,
+    bookTitle: rawSettings.bookTitle?.trim() || conversation.title?.trim() || 'AI Conversation',
+    editionName: rawSettings.editionName?.trim() || 'Edition',
+    author: rawSettings.author?.trim() || 'Personal Knowledge Archive',
+    language: /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/.test((rawSettings.language || '').trim())
+      ? rawSettings.language.trim()
+      : 'en',
+  };
   const enc = new TextEncoder();
   const editionId = createId('epub');
   const rawUuid =

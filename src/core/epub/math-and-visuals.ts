@@ -47,26 +47,38 @@ export function renderMathToVisualAsset(
     const rawHtml = mjAdaptor.innerHTML(node);
     const svgMatch = /<svg[\s\S]*<\/svg>/i.exec(rawHtml);
     if (svgMatch) {
-      let svgText = svgMatch[0];
-      // Ensure explicit xmlns and clean e-ink-friendly black stroke/fill inheritance
-      if (!svgText.includes('xmlns=')) {
-        svgText = svgText.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
-      }
-      // Replace currentColor with crisp neutral ink that stays legible on light & e-ink screens,
-      // and wrap block equations on an explicit clean background card if complex
-      if (displayMode) {
+      let svgText = svgMatch[0]
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+        .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
+
+      // If MathJax flagged a TeX syntax error (<g data-mml-node="merror">), prefer crisp readable fallback card
+      if (!svgText.includes('data-mml-node="merror"')) {
+        // Ensure explicit xmlns and clean e-ink-friendly black stroke/fill inheritance
+        if (!svgText.includes('xmlns=')) {
+          svgText = svgText.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+        }
         svgText = svgText.replace(/currentColor/g, '#111111');
-      } else {
-        svgText = svgText.replace(/currentColor/g, '#111111');
+        const standaloneSvg = `<?xml version="1.0" encoding="UTF-8"?>\n${svgText}`;
+
+        // Verify strict XML well-formedness when DOMParser is available before accepting SVG
+        let svgValid = true;
+        if (typeof DOMParser !== 'undefined') {
+          const parsed = new DOMParser().parseFromString(standaloneSvg, 'application/xml');
+          if (parsed.getElementsByTagName('parsererror').length > 0) {
+            svgValid = false;
+          }
+        }
+
+        if (svgValid) {
+          return {
+            filename,
+            mediaType: 'image/svg+xml',
+            bytes: encoder.encode(standaloneSvg),
+            altText: cleanTex,
+            isBlock: displayMode,
+          };
+        }
       }
-      const standaloneSvg = `<?xml version="1.0" encoding="UTF-8"?>\n${svgText}`;
-      return {
-        filename,
-        mediaType: 'image/svg+xml',
-        bytes: encoder.encode(standaloneSvg),
-        altText: cleanTex,
-        isBlock: displayMode,
-      };
     }
   } catch {
     // Fall through to guaranteed block visual image fallback

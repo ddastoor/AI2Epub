@@ -613,4 +613,162 @@ describe('Universal EPUB 3 Standards Compliance & Cross-Reader Compatibility Sui
     expect(checkRes.output).not.toMatch(/\bERROR\(/);
     expect(checkRes.output).not.toMatch(/\bWARNING\(/);
   });
+
+  it('survives a brutal real-world AI Markdown stress test (bash $ vars in code, nested 4-backtick fences, unclosed EOF fence, wide table with $, broken LaTeX, Unicode, blank title/author)', async () => {
+    const convId = 'conv_brutal_stress';
+    const ts = '2026-12-20T08:10:00.000Z';
+    const conversation: Conversation = {
+      id: convId,
+      title: 'Stress Test: Bash, Nested Fences, Broken TeX & Unicode',
+      activeProviderId: 'claude',
+      activeModelId: 'claude-sonnet-4-6',
+      messageCount: 4,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+
+    const messages: ChatMessage[] = [
+      {
+        id: 's1',
+        conversationId: convId,
+        sequenceIndex: 0,
+        role: 'user',
+        rawMarkdown: 'Show bash `$HOME` and `$PATH` variables, nested code blocks, wide tables with math, broken LaTeX, and an interrupted stream.',
+        status: 'complete',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      {
+        id: 's2',
+        conversationId: convId,
+        sequenceIndex: 1,
+        role: 'assistant',
+        providerId: 'claude',
+        modelId: 'claude-sonnet-4-6',
+        rawMarkdown: [
+          'Inline code with dollar signs: use `$HOME` and `$PATH` and ``echo `$USER` $1 $2`` in shell scripts.',
+          '',
+          '---',
+          '',
+          '```bash title="deploy.sh" lineNumbers',
+          'export USER_DIR="$HOME/app"',
+          'echo "Total cost: $100 and $USER_DIR and JS patterns: $& $` $\' $$"',
+          '```',
+          '',
+          'Nested 4-backtick markdown block containing a 3-backtick fence:',
+          '',
+          '````markdown',
+          '```python',
+          'price = "$42"  # must not trigger math',
+          '```',
+          '````',
+          '',
+          'Indented code fence inside a bullet list:',
+          '',
+          '- Step 1: Run script:',
+          '  ```sh',
+          '  echo $FOO $BAR',
+          '  ```',
+          '- Step 2: Check Unicode & RTL: 日本語 · हिन्दी · العربية · Café · ∑∫→',
+          '',
+          'Wide 6-column table containing inline code `$HOME` and inline math `$x^2$`:',
+          '',
+          '| Env | Path | Formula | Status | Latency | Notes |',
+          '| :--- | :--- | :---: | :---: | ---: | :--- |',
+          '| Prod | `$HOME/bin` | $x^2 + y^2$ | OK | 12ms | Healthy |',
+          '| Dev | `$PATH` | $a + b$ | OK | 4ms | Local |',
+          '',
+          'Malformed LaTeX must fall back gracefully without failing XML/EPUBCheck:',
+          '',
+          '$$\\completelyInvalidMacro{\\broken$$',
+        ].join('\n'),
+        status: 'complete',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      {
+        id: 's3',
+        conversationId: convId,
+        sequenceIndex: 2,
+        role: 'user',
+        rawMarkdown: 'Start a long python script (simulate user clicking Stop mid-fence).',
+        status: 'complete',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+      {
+        id: 's4',
+        conversationId: convId,
+        sequenceIndex: 3,
+        role: 'assistant',
+        providerId: 'openai',
+        modelId: 'gpt-5',
+        rawMarkdown: 'Here is the partial response before Stop:\n\n```python\ndef compute():\n    a = "$10"\n    b = "$20"\n    return a + b',
+        status: 'interrupted',
+        createdAt: ts,
+        updatedAt: ts,
+      },
+    ];
+
+    // Intentionally pass blank whitespace bookTitle, author, editionName, and bad language to test safe fallbacks!
+    const artifact = await generateValidatedEpub(conversation, messages, {
+      ...createDefaultEpubSettings(conversation, '', 0),
+      bookTitle: '   ',
+      author: '   ',
+      editionName: '  ',
+      language: 'invalid language!!',
+      chapterMode: 'continuous',
+    });
+
+    expect(artifact.validation.valid).toBe(true);
+    expect(artifact.validation.errors).toEqual([]);
+    expect(artifact.validation.messageCountVerified).toBe(4);
+
+    const entries = readZipArchive(artifact.epubBytes);
+    const dec = new TextDecoder('utf-8');
+    const chapter1 = dec.decode(entries.find((e) => e.path === 'OEBPS/chapters/chapter-001.xhtml')!.data);
+
+    // Inline code `$HOME` and `$PATH` must remain literal <code> text, NEVER converted into math SVGs!
+    expect(chapter1).toContain('<code>$HOME</code>');
+    expect(chapter1).toContain('<code>$PATH</code>');
+    expect(chapter1).not.toContain('AI2EPUBRAWMASK');
+    expect(chapter1).not.toContain('AI2EPUBPLACEHOLDER');
+    expect(chapter1).not.toContain('AI2EPUBCODEFENCE');
+
+    // Wide table SVG must contain readable text (`$HOME`) and ZERO raw placeholder tokens!
+    const tableSvgEntry = entries.find((e) => e.path.startsWith('OEBPS/images/table-'));
+    expect(tableSvgEntry).toBeDefined();
+    const tableSvgText = dec.decode(tableSvgEntry!.data);
+    expect(tableSvgText).toContain('$HOME/bin');
+    expect(tableSvgText).not.toContain('AI2EPUBPLACEHOLDER');
+    expect(tableSvgText).not.toContain('AI2EPUBRAWMASK');
+
+    // Validate EVERY XML/XHTML/OPF/NCX/SVG document inside real Chromium DOMParser('application/xml')
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      const xmlErrors = await page.evaluate((docs: Array<{ path: string; text: string }>) => {
+        const parser = new DOMParser();
+        const errs: string[] = [];
+        for (const d of docs) {
+          const parsed = parser.parseFromString(d.text, 'application/xml');
+          const pe = parsed.getElementsByTagName('parsererror')[0];
+          if (pe) errs.push(`${d.path}: ${pe.textContent}`);
+        }
+        return errs;
+      }, entries.filter((e) => /\.(xhtml|xml|opf|ncx|svg)$/i.test(e.path)).map((e) => ({ path: e.path, text: dec.decode(e.data) })));
+      expect(xmlErrors).toEqual([]);
+      await page.close();
+    } finally {
+      await browser.close();
+    }
+
+    // Validate with official W3C EPUBCheck 5.4.0 (0 errors, 0 warnings)
+    const epubFile = path.join(outDir, 'brutal-stress.epub');
+    fs.writeFileSync(epubFile, artifact.epubBytes);
+    const checkRes = runEpubCheck(epubFile);
+    expect(checkRes.ok, `EPUBCheck failed:\n${checkRes.output}`).toBe(true);
+    expect(checkRes.output).not.toMatch(/\bERROR\(/);
+    expect(checkRes.output).not.toMatch(/\bWARNING\(/);
+  });
 });
