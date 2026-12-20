@@ -12,6 +12,7 @@ import type {
   ModelDefinition,
   NavSection,
   ProviderId,
+  SystemPromptPersona,
   ThinkingCapability,
   ThinkingSelection,
 } from '@/core/types';
@@ -24,6 +25,10 @@ import {
   validateThinkingSelection,
 } from '@/core/models/capability-registry';
 import { getProviderAdapter, ProviderError } from '@/core/providers';
+import {
+  getPersonaById,
+  polishConversationTitle,
+} from '@/core/chat/productivity-helpers';
 import {
   accumulateAccountLocalUsage,
   computeTurnCost,
@@ -163,9 +168,23 @@ interface AppContextValue {
   startNewChat: () => void;
   openConversation: (conversationId: string) => Promise<void>;
   renameConversation: (conversationId: string, newTitle: string) => Promise<void>;
+  polishConversationTitleById: (conversationId: string) => Promise<void>;
+  togglePinConversation: (conversationId: string) => Promise<void>;
   setConversationTag: (conversationId: string, folderTag: string) => Promise<void>;
   deleteConversation: (conversationId: string) => Promise<void>;
   deleteConversations: (conversationIds: string[]) => Promise<void>;
+  toggleStarMessage: (messageId: string) => Promise<void>;
+  branchConversationFromMessage: (messageId: string) => Promise<void>;
+
+  // Personas, Reader Mode & Command Palette
+  activePersonaId: string;
+  setConversationPersona: (personaId: string) => Promise<void>;
+  saveCustomPersona: (persona: Omit<SystemPromptPersona, 'isBuiltin'>) => Promise<void>;
+  deleteCustomPersona: (personaId: string) => Promise<void>;
+  readerMode: boolean;
+  setReaderMode: (enabled: boolean) => void;
+  commandPaletteOpen: boolean;
+  setCommandPaletteOpen: (open: boolean) => void;
 
   // Streaming Chat Execution & Context Management
   isStreaming: boolean;
@@ -240,7 +259,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [syncingAccountIds, setSyncingAccountIds] = useState<string[]>([]);
   const autoSyncedAccountIdsRef = useRef<Set<string>>(new Set());
   const [epubModalConversationId, setEpubModalConversationId] = useState<string | null>(null);
+  const [activePersonaId, setActivePersonaId] = useState<string>('balanced');
+  const [readerMode, setReaderMode] = useState<boolean>(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState<boolean>(false);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
+
+  // Global Ctrl+K / Cmd+K Command Palette & Escape Reader Mode keyboard shortcuts
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      } else if (e.key === 'Escape' && readerMode && !commandPaletteOpen) {
+        setReaderMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [readerMode, commandPaletteOpen]);
 
   const pushToast = useCallback((toast: Omit<ToastNotice, 'id'>) => {
     const id = createId('toast');
@@ -416,6 +453,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     setActiveProviderId(prov);
     setActiveAccountId(defaultAcc?.id);
+    setActivePersonaId(mergedPrefs.defaultPersonaId || 'balanced');
     if (selectedModel) {
       setActiveModelId(selectedModel.modelId);
       const cap = getEffectiveThinkingCapability(selectedModel);
@@ -1225,6 +1263,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setActiveConversation(null);
     setActiveMessages([]);
+    setActivePersonaId(preferences.defaultPersonaId || 'balanced');
     setActiveNav('chat');
     setThinkingAdjustmentNotice(null);
 
@@ -1252,6 +1291,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setActiveConversation(conv);
       setActiveMessages(msgs);
       setActiveProviderId(conv.activeProviderId);
+      setActivePersonaId(conv.personaId || preferences.defaultPersonaId || 'balanced');
 
       // Verify saved account still exists, otherwise pick default for provider
       const provAccounts = accounts.filter((a) => a.providerId === conv.activeProviderId);
@@ -1313,6 +1353,165 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await refreshConversationList();
     },
     [storage, activeConversation, refreshConversationList],
+  );
+
+  const polishConversationTitleById = useCallback(
+    async (conversationId: string) => {
+      const existing = await storage.getConversation(conversationId);
+      if (!existing) return;
+      const polished = polishConversationTitle(existing.title);
+      if (!polished || polished === existing.title) {
+        pushToast({ kind: 'info', title: 'Title is already clean' });
+        return;
+      }
+      const updated: Conversation = {
+        ...existing,
+        title: polished,
+        updatedAt: nowIso(),
+      };
+      await storage.saveConversation(updated);
+      if (activeConversation?.id === conversationId) {
+        setActiveConversation(updated);
+      }
+      await refreshConversationList();
+      pushToast({ kind: 'success', title: `Polished title: "${polished}"` });
+    },
+    [storage, activeConversation, refreshConversationList, pushToast],
+  );
+
+  const togglePinConversation = useCallback(
+    async (conversationId: string) => {
+      const existing = await storage.getConversation(conversationId);
+      if (!existing) return;
+      const nextPinned = !existing.isPinned;
+      const updated: Conversation = {
+        ...existing,
+        isPinned: nextPinned,
+      };
+      await storage.saveConversation(updated);
+      if (activeConversation?.id === conversationId) {
+        setActiveConversation(updated);
+      }
+      await refreshConversationList();
+      pushToast({
+        kind: 'info',
+        title: nextPinned ? `Pinned "${existing.title}"` : `Unpinned "${existing.title}"`,
+      });
+    },
+    [storage, activeConversation, refreshConversationList, pushToast],
+  );
+
+  const toggleStarMessage = useCallback(
+    async (messageId: string) => {
+      const target = activeMessages.find((m) => m.id === messageId);
+      if (!target) return;
+      const updated: ChatMessage = {
+        ...target,
+        isStarred: !target.isStarred,
+        updatedAt: nowIso(),
+      };
+      await storage.saveMessage(updated);
+      setActiveMessages((prev) => prev.map((m) => (m.id === messageId ? updated : m)));
+    },
+    [activeMessages, storage],
+  );
+
+  const branchConversationFromMessage = useCallback(
+    async (messageId: string) => {
+      if (!activeConversation || isStreaming) return;
+      const idx = activeMessages.findIndex((m) => m.id === messageId);
+      if (idx === -1) return;
+
+      const slice = activeMessages.slice(0, idx + 1);
+      const now = nowIso();
+      const newConvId = createId('conv');
+      const branchTitle = activeConversation.title.endsWith('(Branch)')
+        ? activeConversation.title
+        : `${activeConversation.title} (Branch)`;
+
+      const branchedConv: Conversation = {
+        ...activeConversation,
+        id: newConvId,
+        title: branchTitle,
+        isPinned: false,
+        messageCount: slice.length,
+        lastMessagePreview: slice[slice.length - 1]?.rawMarkdown.replace(/\s+/g, ' ').slice(0, 140),
+        createdAt: now,
+        updatedAt: now,
+      };
+      await storage.saveConversation(branchedConv);
+
+      const clonedMsgs: ChatMessage[] = [];
+      for (let i = 0; i < slice.length; i++) {
+        const cloned: ChatMessage = {
+          ...slice[i],
+          id: createId('msg'),
+          conversationId: newConvId,
+          sequenceIndex: i,
+        };
+        await storage.saveMessage(cloned);
+        clonedMsgs.push(cloned);
+      }
+
+      setActiveConversation(branchedConv);
+      setActiveMessages(clonedMsgs);
+      await refreshConversationList();
+      pushToast({
+        kind: 'success',
+        title: `Branched into "${branchTitle}"`,
+        detail: `${clonedMsgs.length} messages copied — original conversation remains untouched.`,
+      });
+    },
+    [activeConversation, activeMessages, isStreaming, storage, refreshConversationList, pushToast],
+  );
+
+  const setConversationPersona = useCallback(
+    async (personaId: string) => {
+      const persona = getPersonaById(personaId, preferences.customPersonas);
+      setActivePersonaId(persona.id);
+      if (activeConversation) {
+        const updated: Conversation = {
+          ...activeConversation,
+          personaId: persona.id,
+          systemPrompt: persona.systemPrompt,
+          updatedAt: nowIso(),
+        };
+        setActiveConversation(updated);
+        await storage.saveConversation(updated);
+      } else {
+        await updatePreferences({ defaultPersonaId: persona.id });
+      }
+      pushToast({
+        kind: 'info',
+        title: `Persona: ${persona.name}`,
+        detail: persona.description,
+      });
+    },
+    [preferences.customPersonas, activeConversation, storage, updatePreferences, pushToast],
+  );
+
+  const saveCustomPersona = useCallback(
+    async (persona: Omit<SystemPromptPersona, 'isBuiltin'>) => {
+      const existing = preferences.customPersonas ?? [];
+      const nextItem: SystemPromptPersona = { ...persona, isBuiltin: false };
+      const nextList = existing.some((p) => p.id === persona.id)
+        ? existing.map((p) => (p.id === persona.id ? nextItem : p))
+        : [...existing, nextItem];
+      await updatePreferences({ customPersonas: nextList });
+      pushToast({ kind: 'success', title: `Saved persona "${persona.name}"` });
+    },
+    [preferences.customPersonas, updatePreferences, pushToast],
+  );
+
+  const deleteCustomPersona = useCallback(
+    async (personaId: string) => {
+      const existing = preferences.customPersonas ?? [];
+      const nextList = existing.filter((p) => p.id !== personaId);
+      await updatePreferences({ customPersonas: nextList });
+      if (activePersonaId === personaId) setActivePersonaId('balanced');
+      pushToast({ kind: 'info', title: 'Removed custom persona' });
+    },
+    [preferences.customPersonas, activePersonaId, updatePreferences, pushToast],
   );
 
   const deleteConversation = useCallback(
@@ -1833,15 +2032,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let currentMsgs = activeMessages;
 
       if (!conv) {
-        const autoTitle =
-          cleaned
-            .replace(/\s+/g, ' ')
-            .replace(/[#*_`]/g, '')
-            .slice(0, 58) || 'New Conversation';
+        const autoTitle = polishConversationTitle(cleaned);
+        const persona = getPersonaById(activePersonaId, preferences.customPersonas);
+        const effectivePrompt =
+          persona.id === 'balanced' && preferences.defaultSystemPrompt
+            ? preferences.defaultSystemPrompt
+            : persona.systemPrompt;
         conv = {
           id: createId('conv'),
           title: autoTitle,
-          systemPrompt: preferences.defaultSystemPrompt,
+          personaId: persona.id,
+          systemPrompt: effectivePrompt,
           activeProviderId,
           activeAccountId,
           activeModelId,
@@ -1891,6 +2092,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       activeConversation,
       activeMessages,
       preferences.defaultSystemPrompt,
+      preferences.customPersonas,
+      activePersonaId,
       activeProviderId,
       activeAccountId,
       activeModelId,
@@ -2307,9 +2510,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     startNewChat,
     openConversation,
     renameConversation,
+    polishConversationTitleById,
+    togglePinConversation,
     setConversationTag,
     deleteConversation,
     deleteConversations,
+    toggleStarMessage,
+    branchConversationFromMessage,
+    activePersonaId,
+    setConversationPersona,
+    saveCustomPersona,
+    deleteCustomPersona,
+    readerMode,
+    setReaderMode,
+    commandPaletteOpen,
+    setCommandPaletteOpen,
     isStreaming,
     contextAssessment,
     sendMessage,

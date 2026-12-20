@@ -6,8 +6,11 @@ import {
   ExternalLink,
   Info,
   Moon,
+  Plus,
   Shield,
+  Sparkles,
   Sun,
+  Trash2,
   Type,
   Upload,
 } from 'lucide-react';
@@ -21,23 +24,39 @@ import {
 import type { AppPreferences, ProviderId } from '@/core/types';
 import { PROVIDER_LIST } from '@/core/models/capability-registry';
 import {
+  DEFAULT_FOLLOW_UP_CHIPS,
+  getAllPersonas,
+} from '@/core/chat/productivity-helpers';
+import {
   createWorkspaceBackupZip,
   restoreWorkspaceBackupZip,
 } from '@/core/backup/backup-engine';
 import { useApp } from '@/core/store/AppContext';
 import { getPlatformServices } from '@/platform';
-import { formatBytes } from '@/core/utils/ids';
+import { createId, formatBytes } from '@/core/utils/ids';
 
 export const SettingsView: React.FC = () => {
   const {
     preferences,
     updatePreferences,
+    saveCustomPersona,
+    deleteCustomPersona,
     storageStats,
     vaultStatus,
     isAndroidNative,
     pushToast,
     reloadAllData,
   } = useApp();
+
+  const [newPersonaName, setNewPersonaName] = useState('');
+  const [newPersonaDesc, setNewPersonaDesc] = useState('');
+  const [newPersonaPrompt, setNewPersonaPrompt] = useState('');
+  const [followUpText, setFollowUpText] = useState(() =>
+    (preferences.customFollowUpChips && preferences.customFollowUpChips.length > 0
+      ? preferences.customFollowUpChips
+      : DEFAULT_FOLLOW_UP_CHIPS
+    ).join('\n'),
+  );
 
   const [includeEpubsInBackup, setIncludeEpubsInBackup] = useState(true);
   const [includeEncryptedCreds, setIncludeEncryptedCreds] = useState(false);
@@ -343,6 +362,138 @@ export const SettingsView: React.FC = () => {
               placeholder="Optional: decryption passphrase if restoring encrypted API keys"
               className="w-full px-3 py-1.5 rounded-lg bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs"
             />
+          </div>
+        </section>
+
+        {/* Reusable System Prompt Personas & One-Tap Follow-Up Chips */}
+        <section
+          data-testid="settings-personas-section"
+          className="rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-5 space-y-4"
+        >
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-indigo-500" />
+            <h2 className="text-sm font-semibold">Prompt Personas &amp; One-Tap Follow-Up Chips</h2>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-xs font-medium text-[var(--text-secondary)]">
+              Available Personas (selectable on New Chat &amp; in the Chat header)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {getAllPersonas(preferences.customPersonas).map((p) => (
+                <div
+                  key={p.id}
+                  className="p-3 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] flex items-start justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">{p.name}</div>
+                    <div className="text-xs text-[var(--text-secondary)] mt-0.5 line-clamp-2">
+                      {p.description}
+                    </div>
+                  </div>
+                  {!p.isBuiltin && (
+                    <button
+                      type="button"
+                      onClick={() => deleteCustomPersona(p.id)}
+                      aria-label={`Delete persona ${p.name}`}
+                      className="p-1 rounded text-[var(--text-secondary)] hover:text-rose-600 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2">
+              <input
+                type="text"
+                value={newPersonaName}
+                onChange={(e) => setNewPersonaName(e.target.value)}
+                placeholder="Custom persona name (e.g. Legal Explainer)"
+                data-testid="custom-persona-name-input"
+                className="px-3 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs"
+              />
+              <input
+                type="text"
+                value={newPersonaDesc}
+                onChange={(e) => setNewPersonaDesc(e.target.value)}
+                placeholder="Short description"
+                className="px-3 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs"
+              />
+              <textarea
+                rows={2}
+                value={newPersonaPrompt}
+                onChange={(e) => setNewPersonaPrompt(e.target.value)}
+                placeholder="System instruction for this custom persona..."
+                data-testid="custom-persona-prompt-input"
+                className="sm:col-span-2 px-3 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs"
+              />
+              <div className="sm:col-span-2 flex justify-end">
+                <button
+                  type="button"
+                  disabled={!newPersonaName.trim() || !newPersonaPrompt.trim()}
+                  data-testid="custom-persona-save-btn"
+                  onClick={async () => {
+                    await saveCustomPersona({
+                      id: createId('persona'),
+                      name: newPersonaName.trim(),
+                      description: newPersonaDesc.trim() || 'Custom user persona',
+                      systemPrompt: newPersonaPrompt.trim(),
+                    });
+                    setNewPersonaName('');
+                    setNewPersonaDesc('');
+                    setNewPersonaPrompt('');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Custom Persona</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
+            <label htmlFor="followup-chips-textarea" className="block text-xs font-medium">
+              One-Tap Follow-Up Prompt Chips (one per line)
+            </label>
+            <textarea
+              id="followup-chips-textarea"
+              rows={4}
+              value={followUpText}
+              onChange={(e) => setFollowUpText(e.target.value)}
+              data-testid="followup-chips-textarea"
+              className="w-full px-3 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setFollowUpText(DEFAULT_FOLLOW_UP_CHIPS.join('\n'));
+                  updatePreferences({ customFollowUpChips: DEFAULT_FOLLOW_UP_CHIPS });
+                  pushToast({ kind: 'info', title: 'Restored default follow-up chips' });
+                }}
+                className="px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] text-xs cursor-pointer"
+              >
+                Reset Defaults
+              </button>
+              <button
+                type="button"
+                data-testid="followup-chips-save-btn"
+                onClick={() => {
+                  const list = followUpText
+                    .split('\n')
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  updatePreferences({ customFollowUpChips: list });
+                  pushToast({ kind: 'success', title: `Saved ${list.length} follow-up chips` });
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Save Chips
+              </button>
+            </div>
           </div>
         </section>
 

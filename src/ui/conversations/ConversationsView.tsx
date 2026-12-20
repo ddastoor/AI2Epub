@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   CheckSquare,
@@ -6,14 +6,15 @@ import {
   Tag,
   MessageSquare,
   Pencil,
+  Pin,
   Plus,
   Search,
   Square,
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { Conversation } from '@/core/types';
-import { PROVIDERS } from '@/core/models/capability-registry';
+import type { Conversation, ProviderId } from '@/core/types';
+import { PROVIDER_LIST, PROVIDERS } from '@/core/models/capability-registry';
 import { useApp } from '@/core/store/AppContext';
 import { formatRelativeDate, sanitizeFilename } from '@/core/utils/ids';
 import {
@@ -34,6 +35,7 @@ export const ConversationsView: React.FC = () => {
     openConversation,
     startNewChat,
     renameConversation,
+    togglePinConversation,
     setConversationTag,
     deleteConversation,
     deleteConversations,
@@ -44,6 +46,10 @@ export const ConversationsView: React.FC = () => {
 
   const [query, setQuery] = useState('');
   const [selectedTag, setSelectedTag] = useState('');
+  const [smartFilter, setSmartFilter] = useState<
+    'all' | 'pinned' | 'has_epubs' | 'needs_epub_update'
+  >('all');
+  const [providerFilter, setProviderFilter] = useState<ProviderId | ''>('');
   const [results, setResults] = useState<Conversation[]>(conversations);
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -136,7 +142,36 @@ export const ConversationsView: React.FC = () => {
     }
   };
 
-  const visibleItems = results.slice(0, visibleLimit);
+  const filteredResults = useMemo(() => {
+    const editionMap = new Map<string, { count: number; maxMsgSnapshot: number }>();
+    for (const ed of editions) {
+      const prev = editionMap.get(ed.conversationId) ?? { count: 0, maxMsgSnapshot: 0 };
+      editionMap.set(ed.conversationId, {
+        count: prev.count + 1,
+        maxMsgSnapshot: Math.max(prev.maxMsgSnapshot, ed.messageCountSnapshot || 0),
+      });
+    }
+
+    const list = results.filter((conv) => {
+      if (providerFilter && conv.activeProviderId !== providerFilter) return false;
+      if (smartFilter === 'pinned' && !conv.isPinned) return false;
+      const edMeta = editionMap.get(conv.id);
+      if (smartFilter === 'has_epubs' && !edMeta) return false;
+      if (smartFilter === 'needs_epub_update') {
+        if (!edMeta || conv.messageCount <= edMeta.maxMsgSnapshot) return false;
+      }
+      return true;
+    });
+
+    // Always float pinned chats to top cleanly
+    return [...list].sort((a, b) => {
+      if (a.isPinned && !b.isPinned) return -1;
+      if (!a.isPinned && b.isPinned) return 1;
+      return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+    });
+  }, [results, editions, smartFilter, providerFilter]);
+
+  const visibleItems = filteredResults.slice(0, visibleLimit);
 
   return (
     <div className="h-full overflow-y-auto px-4 sm:px-6 py-6">
@@ -220,10 +255,50 @@ export const ConversationsView: React.FC = () => {
               ))}
             </select>
           )}
+          <select
+            value={providerFilter}
+            onChange={(e) => setProviderFilter((e.target.value || '') as ProviderId | '')}
+            aria-label="Filter by AI provider"
+            data-testid="archive-provider-filter"
+            className="px-3 py-2.5 rounded-xl bg-[var(--surface-card)] border border-[var(--border-subtle)] text-sm text-[var(--text-primary)]"
+          >
+            <option value="">All Providers</option>
+            {PROVIDER_LIST.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.shortName}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Smart Archive Filter Chips */}
+        <div className="flex flex-wrap items-center gap-1.5" data-testid="archive-smart-filters">
+          {(
+            [
+              { id: 'all', label: 'All Chats' },
+              { id: 'pinned', label: 'Pinned' },
+              { id: 'has_epubs', label: 'Has EPUBs' },
+              { id: 'needs_epub_update', label: 'New Msgs Since EPUB' },
+            ] as const
+          ).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setSmartFilter(f.id)}
+              data-testid={`archive-filter-${f.id}`}
+              className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                smartFilter === f.id
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-indigo-400'
+              }`}
+            >
+              {f.label}
+            </button>
+          ))}
         </div>
 
         {/* Bulk Selection Action Bar */}
-        {selectionMode && results.length > 0 && (
+        {selectionMode && filteredResults.length > 0 && (
           <div
             data-testid="archive-bulk-bar"
             className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-xl bg-[var(--surface-card)] border border-indigo-500/40 text-xs"
@@ -232,15 +307,17 @@ export const ConversationsView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  if (selectedIds.size === results.length) {
+                  if (selectedIds.size === filteredResults.length) {
                     setSelectedIds(new Set());
                   } else {
-                    setSelectedIds(new Set(results.map((c) => c.id)));
+                    setSelectedIds(new Set(filteredResults.map((c) => c.id)));
                   }
                 }}
                 className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
               >
-                {selectedIds.size === results.length ? 'Clear All' : `Select All (${results.length})`}
+                {selectedIds.size === filteredResults.length
+                  ? 'Clear All'
+                  : `Select All (${filteredResults.length})`}
               </button>
               <span className="text-[var(--text-secondary)]">
                 {selectedIds.size} selected
@@ -268,7 +345,11 @@ export const ConversationsView: React.FC = () => {
             </div>
           ) : (
             visibleItems.map((conv) => {
-              const edCount = editions.filter((e) => e.conversationId === conv.id).length;
+              const convEds = editions.filter((e) => e.conversationId === conv.id);
+              const edCount = convEds.length;
+              const maxSnapshot =
+                edCount > 0 ? Math.max(...convEds.map((e) => e.messageCountSnapshot || 0)) : 0;
+              const newSinceEpub = edCount > 0 ? Math.max(0, conv.messageCount - maxSnapshot) : 0;
               const isEditing = editingId === conv.id;
 
               return (
@@ -340,6 +421,9 @@ export const ConversationsView: React.FC = () => {
                           className="flex-1 text-left min-w-0 cursor-pointer"
                         >
                         <div className="flex flex-wrap items-center gap-2">
+                          {conv.isPinned && (
+                            <Pin className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />
+                          )}
                           <span className="font-semibold text-sm text-[var(--text-primary)] truncate">
                             {conv.title}
                           </span>
@@ -352,6 +436,11 @@ export const ConversationsView: React.FC = () => {
                           {edCount > 0 && (
                             <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 text-xs font-medium">
                               {edCount} EPUB edition{edCount === 1 ? '' : 's'}
+                            </span>
+                          )}
+                          {newSinceEpub > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-xs font-semibold">
+                              +{newSinceEpub} new since EPUB
                             </span>
                           )}
                         </div>
@@ -375,6 +464,20 @@ export const ConversationsView: React.FC = () => {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => togglePinConversation(conv.id)}
+                          aria-label={conv.isPinned ? 'Unpin conversation' : 'Pin conversation'}
+                          title={conv.isPinned ? 'Unpin' : 'Pin to top'}
+                          data-testid={`archive-pin-btn-${conv.id}`}
+                          className={`p-1.5 rounded-lg cursor-pointer ${
+                            conv.isPinned
+                              ? 'text-amber-500 bg-amber-500/12'
+                              : 'text-[var(--text-secondary)] hover:text-amber-500 hover:bg-amber-500/10'
+                          }`}
+                        >
+                          <Pin className={`w-3.5 h-3.5 ${conv.isPinned ? 'fill-current' : ''}`} />
+                        </button>
                         <button
                           type="button"
                           onClick={() => openConversation(conv.id)}
@@ -433,14 +536,14 @@ export const ConversationsView: React.FC = () => {
           )}
         </div>
 
-        {results.length > visibleLimit && (
+        {filteredResults.length > visibleLimit && (
           <div className="text-center pt-2">
             <button
               type="button"
               onClick={() => setVisibleLimit((n) => n + PAGE_SIZE)}
               className="px-4 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] text-xs font-medium hover:border-indigo-400 cursor-pointer"
             >
-              Load more ({results.length - visibleLimit} remaining)
+              Load more ({filteredResults.length - visibleLimit} remaining)
             </button>
           </div>
         )}

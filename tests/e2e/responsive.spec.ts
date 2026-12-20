@@ -93,7 +93,7 @@ test.describe('Responsive Mobile Layout, Dynamic Phone Typography & UI Font Size
 
     // Open mobile drawer and delete the previous conversation directly from Recent Chats
     await page.getByTestId('mobile-menu-btn').click();
-    await expect(page.getByTestId('sidebar-conversation-list').last()).toContainText('Mobile conversation to delete');
+    await expect(page.getByTestId('sidebar-conversation-list').last()).toContainText('Mobile Conversation to Delete');
     await page
       .getByTestId('sidebar-conversation-list')
       .last()
@@ -102,7 +102,7 @@ test.describe('Responsive Mobile Layout, Dynamic Phone Typography & UI Font Size
       .click();
     await expect(page.getByTestId('confirm-dialog')).toBeVisible();
     await page.getByTestId('confirm-dialog-confirm').click();
-    await expect(page.getByTestId('sidebar-conversation-list').last()).not.toContainText('Mobile conversation to delete');
+    await expect(page.getByTestId('sidebar-conversation-list').last()).not.toContainText('Mobile Conversation to Delete');
     await page.getByRole('button', { name: 'Close navigation menu' }).last().click();
 
     await page.getByTestId('mobile-tab-library').click();

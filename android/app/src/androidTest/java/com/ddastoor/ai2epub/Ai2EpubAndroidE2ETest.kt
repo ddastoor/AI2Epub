@@ -187,6 +187,8 @@ class Ai2EpubAndroidE2ETest {
                                 conversation: {
                                   id: convId,
                                   title: 'Android Persistence Discussion',
+                                  isPinned: true,
+                                  personaId: 'book_author',
                                   activeProviderId: 'gemini',
                                   activeModelId: 'gemini-3-flash-preview',
                                   activeThinkingSelection: { kind: 'discrete_levels', level: 'minimal', label: 'Minimal' },
@@ -215,6 +217,7 @@ class Ai2EpubAndroidE2ETest {
                                   role: 'assistant',
                                   providerId: 'claude',
                                   modelId: 'claude-opus-4-6',
+                                  isStarred: true,
                                   thinkingConfigUsed: { kind: 'adaptive_effort', enabled: true, effort: 'max', label: 'Adaptive · Max' },
                                   rawMarkdown: 'Response persisted safely in Android SQLite.',
                                   status: 'complete',
@@ -224,6 +227,7 @@ class Ai2EpubAndroidE2ETest {
                               });
 
                               var searchRes = await C.NativeDatabase.listConversations({ search: 'KOBO_KINDLE_99' });
+                              var convReadback = await C.NativeDatabase.getConversation({ id: convId });
                               var msgsRes = await C.NativeDatabase.getMessages({ conversationId: convId });
 
                               // Persist two independent EPUB editions & verify Edition 1 binary stays unchanged
@@ -348,6 +352,7 @@ class Ai2EpubAndroidE2ETest {
                                 tempDeletedCleanly: deletedConvLookup.item === null && deletedMsgsLookup.items.length === 0,
                                 editionsPreservedAfterDelete: editionsAfterDelete.items.length === 2,
                                 dictationPluginResponded: typeof dictationAvail.available === 'boolean' && typeof dictationAvail.engine === 'string',
+                                productivityFieldsPersisted: !!(convReadback.item && convReadback.item.isPinned === true && convReadback.item.personaId === 'book_author' && msgsRes.items[1].isStarred === true),
                                 accountDiscoveredModelsPersisted: !!(savedLiveAcct && savedLiveAcct.discoveredModelIds && savedLiveAcct.discoveredModelIds.length === 2 && savedLiveAcct.discoveredRawModelNames && savedLiveAcct.discoveredRawModelNames.length === 3 && savedLiveAcct.unavailableModelIds && savedLiveAcct.unavailableModelIds.length === 1 && savedLiveAcct.userBudgetLimitUsd === 25 && savedLiveAcct.localUsageStats && savedLiveAcct.localUsageStats.totalRequests === 2)
                               });
                             } catch (e) {
@@ -387,6 +392,7 @@ class Ai2EpubAndroidE2ETest {
             assertTrue("Conversation deletion check failed: $resultJson", resultJson.contains("\\\"tempDeletedCleanly\\\":true"))
             assertTrue("EPUB preservation after delete failed: $resultJson", resultJson.contains("\\\"editionsPreservedAfterDelete\\\":true"))
             assertTrue("Native VoiceDictation plugin bridge check failed: $resultJson", resultJson.contains("\\\"dictationPluginResponded\\\":true"))
+            assertTrue("Android SQLite v2.0.0 productivity fields check failed: $resultJson", resultJson.contains("\\\"productivityFieldsPersisted\\\":true"))
             assertTrue("Android SQLite discoveredModelIds persistence check failed: $resultJson", resultJson.contains("\\\"accountDiscoveredModelsPersisted\\\":true"))
         }
 

@@ -525,6 +525,67 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
     await expect(freshPage.getByTestId('chat-message-assistant').last()).toContainText('OpenRouter response');
     await expect(freshPage.getByTestId('last-query-usage')).toContainText('$0.0024');
 
+    // 17. Verify v2.0.0 Daily Chat Productivity & Power Pack:
+    //     Unsent draft auto-save, Personas, Auto-polished titles, Pin/Star, Branching,
+    //     Questions Outline, Follow-Up Chips, Reader Mode, Command Palette (Ctrl+K), Smart Archive Filters
+    await freshPage.getByTestId('nav-new-chat').click();
+    await freshPage.getByTestId('chat-composer-input').fill('Unsent draft preserved across reload');
+    await freshPage.reload();
+    await expect(freshPage.getByTestId('chat-composer-input')).toHaveValue('Unsent draft preserved across reload');
+
+    // Pick Book Author (EPUB Mode) persona & send an unpolished prompt -> auto-cleans title & sends persona system instruction
+    await freshPage.getByTestId('persona-pill-book_author').click();
+    await freshPage.getByTestId('chat-composer-input').fill('explain ssh tunnelling please?');
+    await freshPage.getByTestId('chat-send-btn').click();
+    await expect(freshPage.getByTestId('chat-message-assistant').first()).toBeVisible();
+    await expect(freshPage.getByTestId('active-conv-title')).toHaveText('SSH Tunnelling');
+
+    // One-tap Follow-Up Chips appear after response -> click first chip to add Turn 2
+    await expect(freshPage.getByTestId('follow-up-chips')).toBeVisible();
+    await freshPage.getByTestId('follow-up-chips').locator('button').first().click();
+    await expect(freshPage.getByTestId('chat-message-assistant')).toHaveCount(2);
+
+    // Pin chat, star first assistant reply, verify Questions Outline drawer shows both questions
+    await freshPage.getByTestId('chat-pin-conv-btn').click();
+    await freshPage.getByTestId('chat-message-assistant').first().getByTestId('star-msg-btn').click();
+    await freshPage.getByTestId('questions-outline-btn').click();
+    await expect(freshPage.getByTestId('questions-outline-panel')).toContainText('explain ssh tunnelling please?');
+    await freshPage.getByTestId('questions-outline-btn').click();
+
+    // Verify Distraction-Free Reader Mode hides sidebar and exits cleanly
+    await freshPage.getByTestId('reader-mode-btn').click();
+    await expect(freshPage.getByTestId('exit-reader-mode-btn')).toBeVisible();
+    await freshPage.getByTestId('exit-reader-mode-btn').click();
+    await expect(freshPage.getByTestId('exit-reader-mode-btn')).toHaveCount(0);
+
+    // Branch / Fork conversation from first assistant reply -> creates new independent branch with 2 messages
+    await freshPage.getByTestId('chat-message-assistant').first().getByTestId('branch-msg-btn').click();
+    await expect(freshPage.getByTestId('active-conv-title')).toContainText('(Branch)');
+    await expect(freshPage.getByTestId('chat-message-user')).toHaveCount(1);
+    await expect(freshPage.getByTestId('chat-message-assistant')).toHaveCount(1);
+
+    // Command Palette (Ctrl+K) opens, filters conversations & closes on Escape
+    await freshPage.keyboard.press('Control+k');
+    await expect(freshPage.getByTestId('command-palette-modal')).toBeVisible();
+    await freshPage.getByTestId('command-palette-input').fill('SSH Tunnelling');
+    await expect(freshPage.getByTestId('command-palette-list')).toContainText('SSH Tunnelling');
+    await freshPage.keyboard.press('Escape');
+    await expect(freshPage.getByTestId('command-palette-modal')).toHaveCount(0);
+
+    // Smart Archive Filters: Pinned filter isolates our pinned conversation cleanly
+    await freshPage.getByTestId('nav-conversations').click();
+    await expect(freshPage.getByTestId('archive-smart-filters')).toBeVisible();
+    await freshPage.getByTestId('archive-filter-pinned').click();
+    await expect(freshPage.getByTestId('archive-conversation-list')).toContainText('SSH Tunnelling');
+    await expect(freshPage.getByTestId('archive-conversation-list')).not.toContainText('(Branch)');
+
+    // Custom Persona creator in Settings persists cleanly
+    await freshPage.getByTestId('nav-settings').click();
+    await freshPage.getByTestId('custom-persona-name-input').fill('E2E Editor Persona');
+    await freshPage.getByTestId('custom-persona-prompt-input').fill('Write crisp prose with zero fluff.');
+    await freshPage.getByTestId('custom-persona-save-btn').click();
+    await expect(freshPage.getByTestId('settings-personas-section')).toContainText('E2E Editor Persona');
+
     await freshPage.close();
   });
 });

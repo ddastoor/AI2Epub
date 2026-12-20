@@ -1,11 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
+  Command,
   Cpu,
   KeyRound,
   Menu,
   MessageSquare,
+  Minimize2,
   Moon,
+  Pin,
   Plus,
   Search,
   Settings,
@@ -23,6 +26,7 @@ import { useApp } from '@/core/store/AppContext';
 import { formatRelativeDate } from '@/core/utils/ids';
 import { PROVIDERS } from '@/core/models/capability-registry';
 import { ConfirmDialog } from '@/ui/common/ConfirmDialog';
+import { CommandPaletteModal } from '@/ui/common/CommandPaletteModal';
 import type { Conversation } from '@/core/types';
 
 interface AppShellProps {
@@ -45,7 +49,11 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
     activeConversation,
     openConversation,
     startNewChat,
+    togglePinConversation,
     deleteConversation,
+    readerMode,
+    setReaderMode,
+    setCommandPaletteOpen,
     editions,
     preferences,
     resolvedTheme,
@@ -67,7 +75,13 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
             (c.lastMessagePreview && c.lastMessagePreview.toLowerCase().includes(q)),
         )
       : conversations;
-    return list.slice(0, 40);
+    // Always float pinned conversations cleanly to the top
+    const sorted = [...list].sort((a, b) => {
+      if (a.isPinned && !b.isPinned) return -1;
+      if (!a.isPinned && b.isPinned) return 1;
+      return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+    });
+    return sorted.slice(0, 40);
   }, [conversations, sidebarSearch]);
 
   const toggleTheme = () => {
@@ -154,16 +168,29 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
         </div>
       </div>
 
-      {/* Primary New Chat button */}
-      <div className="p-3">
+      {/* Primary New Chat + Quick Command Palette trigger */}
+      <div className="p-3 flex items-center gap-1.5">
         <button
           type="button"
           onClick={handleNewChat}
           data-testid="nav-new-chat"
-          className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium shadow-sm transition-colors cursor-pointer"
+          className="flex-1 flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium shadow-sm transition-colors cursor-pointer"
         >
           <Plus className="w-4 h-4" />
           <span>New Chat</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setMobileDrawerOpen(false);
+            setCommandPaletteOpen(true);
+          }}
+          aria-label="Open command palette (Ctrl+K)"
+          title="Quick Command Palette (Ctrl+K)"
+          data-testid="open-command-palette-btn"
+          className="px-2.5 py-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-card)] hover:border-indigo-400 text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+        >
+          <Command className="w-4 h-4" />
         </button>
       </div>
 
@@ -247,8 +274,11 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
                     onClick={() => handleOpenConversation(conv.id)}
                     className="flex-1 min-w-0 text-left px-2.5 py-2.5 cursor-pointer"
                   >
-                    <div className="text-sm font-medium truncate text-[var(--text-primary)]">
-                      {conv.title}
+                    <div className="flex items-center gap-1.5 text-sm font-medium text-[var(--text-primary)]">
+                      {conv.isPinned && (
+                        <Pin className="w-3 h-3 text-amber-500 fill-amber-500 shrink-0" />
+                      )}
+                      <span className="truncate">{conv.title}</span>
                     </div>
                     <div className="flex items-center justify-between gap-2 mt-0.5 text-xs text-[var(--text-secondary)]">
                       <span className="truncate">
@@ -257,6 +287,23 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
                       </span>
                       <span className="shrink-0">{formatRelativeDate(conv.updatedAt)}</span>
                     </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      togglePinConversation(conv.id);
+                    }}
+                    aria-label={conv.isPinned ? `Unpin ${conv.title}` : `Pin ${conv.title}`}
+                    title={conv.isPinned ? 'Unpin chat' : 'Pin chat'}
+                    data-testid={`sidebar-pin-conv-${conv.id}`}
+                    className={`p-1.5 rounded-lg transition-opacity shrink-0 cursor-pointer ${
+                      conv.isPinned
+                        ? 'text-amber-500 opacity-100'
+                        : 'text-[var(--text-secondary)] hover:text-amber-500 opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100'
+                    }`}
+                  >
+                    <Pin className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
@@ -285,11 +332,13 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
       className="flex h-screen w-screen overflow-hidden bg-[var(--surface-page)] text-[var(--text-primary)]"
       style={{ paddingTop: 'var(--safe-top)', paddingBottom: 'var(--safe-bottom)' }}
     >
-      {/* Desktop persistent sidebar */}
-      <aside className="hidden md:block w-72 shrink-0 h-full">{sidebarContent}</aside>
+      {/* Desktop persistent sidebar (hidden in distraction-free Reader Mode) */}
+      {!readerMode && (
+        <aside className="hidden md:block w-72 shrink-0 h-full">{sidebarContent}</aside>
+      )}
 
       {/* Mobile slide-over drawer */}
-      {mobileDrawerOpen && (
+      {!readerMode && mobileDrawerOpen && (
         <div className="fixed inset-0 z-50 md:hidden flex">
           <div
             className="fixed inset-0 bg-black/50 backdrop-blur-[1px]"
@@ -302,8 +351,21 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
       )}
 
       {/* Main Content Area */}
-      <div className="flex flex-col flex-1 min-w-0 h-full">
+      <div className="flex flex-col flex-1 min-w-0 h-full relative">
+        {readerMode && (
+          <button
+            type="button"
+            onClick={() => setReaderMode(false)}
+            data-testid="exit-reader-mode-btn"
+            className="fixed top-4 right-4 z-[60] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--surface-card)] border border-[var(--border-subtle)] shadow-lg text-xs font-semibold text-[var(--text-primary)] hover:border-indigo-400 cursor-pointer"
+          >
+            <Minimize2 className="w-3.5 h-3.5 text-indigo-500" />
+            <span>Exit Reader Mode</span>
+          </button>
+        )}
+
         {/* Mobile top navigation bar */}
+        {!readerMode && (
         <header className="md:hidden flex items-center justify-between px-3 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--surface-card)] shrink-0">
           <button
             type="button"
@@ -330,10 +392,12 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
             </button>
           </div>
         </header>
+        )}
 
         <main className="flex-1 min-h-0 overflow-hidden relative">{children}</main>
 
         {/* Mobile bottom quick navigation */}
+        {!readerMode && (
         <nav
           aria-label="Mobile quick navigation"
           className="md:hidden grid grid-cols-5 border-t border-[var(--border-subtle)] bg-[var(--surface-card)] shrink-0"
@@ -365,6 +429,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
             );
           })}
         </nav>
+        )}
       </div>
 
       {/* Global Toast Notifications (top-right so they never block the Send/Mic composer buttons) */}
@@ -438,6 +503,7 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
           }
         }}
       />
+      <CommandPaletteModal />
     </div>
   );
 };

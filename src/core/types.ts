@@ -211,6 +211,8 @@ export interface ChatMessage {
   suggestedReplacementModelId?: string;
   /** Optional backup API key profile ID suggested on quota/out-of-credits errors */
   suggestedBackupAccountId?: string;
+  /** Whether the user starred/bookmarked this message for quick reference or highlights export */
+  isStarred?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -219,6 +221,10 @@ export interface Conversation {
   id: string;
   title: string;
   folderTag?: string;
+  /** Pinned conversations stay at the top of Recent Chats and Archive */
+  isPinned?: boolean;
+  /** Selected system prompt persona ID (e.g. 'balanced', 'book_author', 'socratic_tutor') */
+  personaId?: string;
   systemPrompt?: string;
   activeProviderId: ProviderId;
   activeAccountId?: string;
@@ -303,6 +309,14 @@ export interface EpubEdition {
   createdAt: string;
 }
 
+export interface SystemPromptPersona {
+  id: string;
+  name: string;
+  description: string;
+  systemPrompt: string;
+  isBuiltin?: boolean;
+}
+
 export interface AppPreferences {
   theme: 'system' | 'light' | 'dark';
   /** User-configurable UI font scale multiplier (0.85 to 1.50, default 1.0) combined with dynamic viewport scaling */
@@ -313,6 +327,14 @@ export interface AppPreferences {
   perModelThinkingPrefs: Record<string, ThinkingSelection>;
   defaultAuthorName: string;
   defaultSystemPrompt: string;
+  /** Default persona ID applied to newly started chats */
+  defaultPersonaId?: string;
+  /** User-created reusable system prompt personas */
+  customPersonas?: SystemPromptPersona[];
+  /** Customizable one-tap follow-up prompt chips displayed under AI replies */
+  customFollowUpChips?: string[];
+  /** Last EPUB export customization settings remembered for effortless re-exports */
+  lastEpubSettings?: Partial<EpubExportSettings>;
   vaultPassphraseEnabled: boolean;
 }
 

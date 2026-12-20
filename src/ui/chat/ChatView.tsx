@@ -10,19 +10,36 @@ import {
   Copy,
   Edit3,
   ExternalLink,
+  FileText,
+  GitBranch,
   KeyRound,
+  ListTree,
+  Maximize2,
   Mic,
   MicOff,
   Pencil,
+  Pin,
+  Quote,
   RefreshCw,
   Send,
   Sparkles,
   Square,
+  Star,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
 import type { AccountProfile, ChatMessage } from '@/core/types';
 import { renderChatMarkdownToHtml } from '@/core/chat/markdown-ui';
+import {
+  clearUnsentDraft,
+  DEFAULT_FOLLOW_UP_CHIPS,
+  formatQuoteReplyPrompt,
+  getAllPersonas,
+  loadUnsentDraft,
+  markdownToPlainText,
+  saveUnsentDraft,
+} from '@/core/chat/productivity-helpers';
 import {
   formatThinkingSelectionShort,
   PROVIDERS,
@@ -74,37 +91,71 @@ const MessageBubble: React.FC<{
   msg: ChatMessage;
   accounts: AccountProfile[];
   isStreaming: boolean;
+  readerMode: boolean;
   onRegenerate: (id: string) => void;
   onSwitchAndRetry: (id: string, replacementModelId: string) => void;
   onSwitchAccountAndRetry: (id: string, backupAccountId: string) => void;
   onEditResend: (id: string, text: string) => void;
+  onToggleStar: (id: string) => void;
+  onBranch: (id: string) => void;
   onDelete: (id: string) => void;
 }> = ({
   msg,
   accounts,
   isStreaming,
+  readerMode,
   onRegenerate,
   onSwitchAndRetry,
   onSwitchAccountAndRetry,
   onEditResend,
+  onToggleStar,
+  onBranch,
   onDelete,
 }) => {
-  const [copied, setCopied] = useState(false);
+  const [copiedMode, setCopiedMode] = useState<'md' | 'plain' | 'rich' | null>(null);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(msg.rawMarkdown);
   const [showReasoning, setShowReasoning] = useState(false);
 
   const isUser = msg.role === 'user';
 
-  const handleCopy = () => {
-    navigator.clipboard?.writeText(msg.rawMarkdown).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
+  const markCopied = (mode: 'md' | 'plain' | 'rich') => {
+    setCopiedMode(mode);
+    setTimeout(() => setCopiedMode(null), 1500);
+  };
+
+  const handleCopyMarkdown = () => {
+    navigator.clipboard?.writeText(msg.rawMarkdown).then(() => markCopied('md'));
+  };
+
+  const handleCopyPlain = () => {
+    const plain = markdownToPlainText(msg.rawMarkdown);
+    navigator.clipboard?.writeText(plain).then(() => markCopied('plain'));
+  };
+
+  const handleCopyRichHtml = async () => {
+    const html = renderChatMarkdownToHtml(msg.rawMarkdown);
+    const plain = markdownToPlainText(msg.rawMarkdown);
+    try {
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        const item = new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([plain], { type: 'text/plain' }),
+        });
+        await navigator.clipboard.write([item]);
+        markCopied('rich');
+        return;
+      }
+    } catch {
+      // Fallback to plain text if clipboard.write is restricted
+    }
+    await navigator.clipboard?.writeText(plain);
+    markCopied('rich');
   };
 
   return (
     <div
+      id={`msg-bubble-${msg.id}`}
       data-testid={`chat-message-${msg.role}`}
       data-message-id={msg.id}
       className={`group flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
@@ -323,15 +374,83 @@ const MessageBubble: React.FC<{
           </div>
         )}
 
-        <div className="flex items-center gap-1.5 mt-2.5 pt-1.5 border-t border-[var(--border-subtle)]/60 opacity-85 group-hover:opacity-100 transition-opacity">
+        {!readerMode && (
+        <div className="flex flex-wrap items-center gap-1 mt-2.5 pt-1.5 border-t border-[var(--border-subtle)]/60 opacity-85 group-hover:opacity-100 transition-opacity">
           <button
             type="button"
-            onClick={handleCopy}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            onClick={handleCopyMarkdown}
+            title="Copy raw Markdown"
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
           >
-            {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copied ? 'Copied' : 'Copy'}</span>
+            {copiedMode === 'md' ? (
+              <Check className="w-3.5 h-3.5 text-emerald-500" />
+            ) : (
+              <Copy className="w-3.5 h-3.5" />
+            )}
+            <span>{copiedMode === 'md' ? 'Copied' : 'Copy'}</span>
           </button>
+
+          {!isUser && (
+            <>
+              <button
+                type="button"
+                onClick={handleCopyPlain}
+                title="Copy clean plain text (no ** or ### syntax)"
+                data-testid="copy-plain-btn"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                {copiedMode === 'plain' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                ) : (
+                  <FileText className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedMode === 'plain' ? 'Copied' : 'Plain'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyRichHtml}
+                title="Copy formatted rich text for Google Docs, Word, or Gmail"
+                data-testid="copy-rich-btn"
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                {copiedMode === 'rich' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedMode === 'rich' ? 'Copied' : 'Docs'}</span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onToggleStar(msg.id)}
+            aria-label={msg.isStarred ? 'Remove bookmark star' : 'Star message bookmark'}
+            title={msg.isStarred ? 'Starred bookmark' : 'Star message'}
+            data-testid="star-msg-btn"
+            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs cursor-pointer ${
+              msg.isStarred
+                ? 'text-amber-500 font-semibold'
+                : 'text-[var(--text-secondary)] hover:text-amber-500 hover:bg-amber-500/10'
+            }`}
+          >
+            <Star className={`w-3.5 h-3.5 ${msg.isStarred ? 'fill-amber-500' : ''}`} />
+            <span className="hidden sm:inline">{msg.isStarred ? 'Starred' : 'Star'}</span>
+          </button>
+
+          {!isStreaming && (
+            <button
+              type="button"
+              onClick={() => onBranch(msg.id)}
+              title="Branch into a new conversation from this message"
+              data-testid="branch-msg-btn"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-500/10 cursor-pointer"
+            >
+              <GitBranch className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Branch</span>
+            </button>
+          )}
 
           {isUser && !isStreaming && (
             <button
@@ -340,7 +459,7 @@ const MessageBubble: React.FC<{
                 setEditDraft(msg.rawMarkdown);
                 setEditing(true);
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
             >
               <Edit3 className="w-3.5 h-3.5" />
               <span>Edit</span>
@@ -352,7 +471,7 @@ const MessageBubble: React.FC<{
               type="button"
               onClick={() => onRegenerate(msg.id)}
               data-testid="retry-regenerate-btn"
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>{msg.status === 'error' ? 'Retry' : 'Regenerate'}</span>
@@ -363,13 +482,14 @@ const MessageBubble: React.FC<{
             <button
               type="button"
               onClick={() => onDelete(msg.id)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-rose-600 hover:bg-rose-500/10 cursor-pointer ml-auto"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs text-[var(--text-secondary)] hover:text-rose-600 hover:bg-rose-500/10 cursor-pointer ml-auto"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Delete</span>
             </button>
           )}
         </div>
+        )}
       </div>
     </div>
   );
@@ -378,6 +498,7 @@ const MessageBubble: React.FC<{
 export const ChatView: React.FC = () => {
   const {
     accounts,
+    preferences,
     activeProviderId,
     activeAccountId,
     activeConversation,
@@ -386,6 +507,10 @@ export const ChatView: React.FC = () => {
     isStreaming,
     contextAssessment,
     models,
+    activePersonaId,
+    setConversationPersona,
+    readerMode,
+    setReaderMode,
     sendMessage,
     stopGeneration,
     regenerateAssistantMessage,
@@ -393,8 +518,12 @@ export const ChatView: React.FC = () => {
     switchAccountAndRetryMessage,
     refreshLiveCreditsForAccount,
     editAndResendUserMessage,
+    toggleStarMessage,
+    branchConversationFromMessage,
     deleteSingleMessage,
     renameConversation,
+    polishConversationTitleById,
+    togglePinConversation,
     deleteConversation,
     openEpubCustomizer,
     updateContextStrategy,
@@ -409,6 +538,25 @@ export const ChatView: React.FC = () => {
     [accounts, activeAccountId],
   );
   const [refreshingCredits, setRefreshingCredits] = useState(false);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [selectedQuoteText, setSelectedQuoteText] = useState('');
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const messagesWrapRef = useRef<HTMLDivElement>(null);
+
+  const allPersonas = useMemo(
+    () => getAllPersonas(preferences.customPersonas),
+    [preferences.customPersonas],
+  );
+
+  const followUpChips = useMemo(() => {
+    const custom = preferences.customFollowUpChips?.filter((c) => c.trim().length > 0);
+    return custom && custom.length > 0 ? custom : DEFAULT_FOLLOW_UP_CHIPS;
+  }, [preferences.customFollowUpChips]);
+
+  const userQuestions = useMemo(
+    () => activeMessages.filter((m) => m.role === 'user'),
+    [activeMessages],
+  );
 
   const lastCompletedAssistantMsg = useMemo(() => {
     for (let i = activeMessages.length - 1; i >= 0; i--) {
@@ -419,7 +567,7 @@ export const ChatView: React.FC = () => {
     return undefined;
   }, [activeMessages]);
 
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(() => loadUnsentDraft(activeConversation?.id));
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [confirmDeleteActive, setConfirmDeleteActive] = useState(false);
@@ -427,6 +575,40 @@ export const ChatView: React.FC = () => {
   const [dictationState, setDictationState] = useState<DictationState>('idle');
   const [dictationLivePreview, setDictationLivePreview] = useState('');
   const scrollEndRef = useRef<HTMLDivElement>(null);
+  const activeConvIdRef = useRef<string | undefined>(activeConversation?.id);
+
+  // Restore saved unsent draft whenever switching conversations (or reopening after phone reload!)
+  useEffect(() => {
+    activeConvIdRef.current = activeConversation?.id;
+    setDraft(loadUnsentDraft(activeConversation?.id));
+    setOutlineOpen(false);
+    setSelectedQuoteText('');
+  }, [activeConversation?.id]);
+
+  // Auto-persist unsent draft cleanly per conversation
+  useEffect(() => {
+    saveUnsentDraft(activeConvIdRef.current, draft);
+  }, [draft]);
+
+  // Listen for highlighted text inside AI messages to offer one-tap "Ask about this" Quote Reply
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleSelection = () => {
+      const sel = window.getSelection();
+      const text = sel?.toString().trim() ?? '';
+      if (
+        text.length >= 4 &&
+        sel?.anchorNode &&
+        messagesWrapRef.current?.contains(sel.anchorNode)
+      ) {
+        setSelectedQuoteText(text.slice(0, 500));
+      } else {
+        setSelectedQuoteText('');
+      }
+    };
+    document.addEventListener('selectionchange', handleSelection);
+    return () => document.removeEventListener('selectionchange', handleSelection);
+  }, []);
 
   // Refs prevent stale closures inside Web Speech API / Android native SpeechRecognizer callbacks
   const dictationBaseDraftRef = useRef('');
@@ -508,10 +690,16 @@ export const ChatView: React.FC = () => {
     setDictationState('idle');
   };
 
-  const conversationEditionsCount = useMemo(() => {
-    if (!activeConversation) return 0;
-    return editions.filter((e) => e.conversationId === activeConversation.id).length;
+  const conversationEditions = useMemo(() => {
+    if (!activeConversation) return [];
+    return editions.filter((e) => e.conversationId === activeConversation.id);
   }, [editions, activeConversation]);
+  const conversationEditionsCount = conversationEditions.length;
+  const newMsgsSinceLastEpub = useMemo(() => {
+    if (conversationEditions.length === 0) return 0;
+    const latestSnapshot = Math.max(...conversationEditions.map((e) => e.messageCountSnapshot || 0));
+    return Math.max(0, activeMessages.length - latestSnapshot);
+  }, [conversationEditions, activeMessages.length]);
 
   const largerContextModels = useMemo(() => {
     return models
@@ -534,7 +722,17 @@ export const ChatView: React.FC = () => {
     const text = draft.trim();
     if (!text || isStreaming) return;
     setDraft('');
+    clearUnsentDraft(activeConversation?.id);
     await sendMessage(text);
+  };
+
+  const handleQuoteSelectedText = () => {
+    if (!selectedQuoteText) return;
+    const formatted = formatQuoteReplyPrompt(selectedQuoteText);
+    setDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${formatted}` : formatted));
+    setSelectedQuoteText('');
+    window.getSelection()?.removeAllRanges();
+    setTimeout(() => composerRef.current?.focus(), 20);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -558,12 +756,28 @@ export const ChatView: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full relative">
+      {!readerMode && (
       <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface-card)] px-4 py-2.5 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <ModelThinkingSelector />
 
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex items-center gap-1.5 ml-auto">
+            <select
+              value={activePersonaId}
+              onChange={(e) => setConversationPersona(e.target.value)}
+              aria-label="System prompt persona"
+              title="System prompt persona"
+              data-testid="persona-selector"
+              className="hidden lg:inline-block max-w-[170px] px-2.5 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+            >
+              {allPersonas.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+
             {activeConversation && conversationEditionsCount > 0 && (
               <button
                 type="button"
@@ -586,12 +800,20 @@ export const ChatView: React.FC = () => {
             >
               <BookOpen className="w-4 h-4" />
               <span>Export EPUB</span>
+              {newMsgsSinceLastEpub > 0 && (
+                <span
+                  data-testid="new-msgs-since-epub-badge"
+                  className="px-1.5 py-0.5 rounded-full bg-white/20 text-xs font-bold"
+                >
+                  +{newMsgsSinceLastEpub}
+                </span>
+              )}
             </button>
           </div>
         </div>
 
         {activeConversation && (
-          <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs text-[var(--text-secondary)]">
             {renaming ? (
               <div className="flex items-center gap-1.5 flex-1 max-w-md">
                 <input
@@ -614,36 +836,101 @@ export const ChatView: React.FC = () => {
               </div>
             ) : (
               <>
-                <span className="font-medium text-[var(--text-primary)] truncate" data-testid="active-conv-title">
+                <span className="font-medium text-[var(--text-primary)] truncate max-w-[260px] sm:max-w-md" data-testid="active-conv-title">
                   {activeConversation.title}
                 </span>
                 <button
                   type="button"
                   onClick={startTitleRename}
                   aria-label="Rename conversation"
+                  title="Rename conversation"
                   data-testid="inline-rename-btn"
                   className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
                 >
                   <Pencil className="w-3 h-3" />
                 </button>
-                <span className="text-xs opacity-75">
-                  · {activeMessages.length} message{activeMessages.length === 1 ? '' : 's'} saved automatically
-                </span>
                 <button
                   type="button"
-                  onClick={() => setConfirmDeleteActive(true)}
-                  aria-label="Delete this conversation"
-                  data-testid="chat-delete-conv-btn"
-                  className="inline-flex items-center gap-1 ml-auto px-2 py-1 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0"
+                  onClick={() => polishConversationTitleById(activeConversation.id)}
+                  aria-label="Auto-polish conversation title"
+                  title="Polish title into clean book case"
+                  data-testid="chat-polish-title-btn"
+                  className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 text-indigo-600 dark:text-indigo-400 cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Chat</span>
+                  <Wand2 className="w-3 h-3" />
                 </button>
+                <span className="text-xs opacity-75 hidden sm:inline">
+                  · {activeMessages.length} message{activeMessages.length === 1 ? '' : 's'} saved automatically
+                </span>
+
+                <div className="flex items-center gap-1 ml-auto shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => togglePinConversation(activeConversation.id)}
+                    aria-label={activeConversation.isPinned ? 'Unpin conversation' : 'Pin conversation'}
+                    title={activeConversation.isPinned ? 'Pinned to top' : 'Pin to top'}
+                    data-testid="chat-pin-conv-btn"
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                      activeConversation.isPinned
+                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                        : 'text-[var(--text-secondary)] hover:text-amber-600 hover:bg-amber-500/10'
+                    }`}
+                  >
+                    <Pin className={`w-3.5 h-3.5 ${activeConversation.isPinned ? 'fill-current' : ''}`} />
+                    <span className="hidden md:inline">
+                      {activeConversation.isPinned ? 'Pinned' : 'Pin'}
+                    </span>
+                  </button>
+
+                  {userQuestions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setOutlineOpen((v) => !v)}
+                      aria-label="Questions outline"
+                      title="Jump to any question in this chat"
+                      data-testid="questions-outline-btn"
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                        outlineOpen
+                          ? 'bg-indigo-600/15 text-indigo-700 dark:text-indigo-300'
+                          : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10'
+                      }`}
+                    >
+                      <ListTree className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Outline ({userQuestions.length})</span>
+                    </button>
+                  )}
+
+                  {activeMessages.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setReaderMode(true)}
+                      aria-label="Enter distraction-free reader mode"
+                      title="Distraction-Free Reader Mode"
+                      data-testid="reader-mode-btn"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      <span className="hidden md:inline">Read</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteActive(true)}
+                    aria-label="Delete this conversation"
+                    data-testid="chat-delete-conv-btn"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:text-rose-600 hover:bg-rose-500/10 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Delete Chat</span>
+                  </button>
+                </div>
               </>
             )}
           </div>
         )}
       </div>
+      )}
 
       {contextAssessment.exceedsLimit && activeConversation && (
         <div
@@ -709,10 +996,82 @@ export const ChatView: React.FC = () => {
         </div>
       )}
 
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6" data-testid="chat-messages-container">
-        <div className="max-w-3xl mx-auto space-y-5">
+      {/* Slide-out Questions Outline Panel */}
+      {outlineOpen && !readerMode && userQuestions.length > 0 && (
+        <aside
+          data-testid="questions-outline-panel"
+          className="absolute right-3 top-28 z-30 w-72 max-w-[85vw] max-h-[60vh] flex flex-col rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] shadow-2xl overflow-hidden"
+        >
+          <div className="flex items-center justify-between px-3.5 py-2.5 bg-[var(--surface-elevated)] border-b border-[var(--border-subtle)] text-xs font-semibold">
+            <span className="flex items-center gap-1.5">
+              <ListTree className="w-3.5 h-3.5 text-indigo-500" />
+              <span>Questions Outline ({userQuestions.length})</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setOutlineOpen(false)}
+              aria-label="Close outline"
+              className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="overflow-y-auto divide-y divide-[var(--border-subtle)]">
+            {userQuestions.map((q, idx) => (
+              <button
+                key={q.id}
+                type="button"
+                onClick={() => {
+                  const el = document.getElementById(`msg-bubble-${q.id}`);
+                  el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  setOutlineOpen(false);
+                }}
+                className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-600/8 text-xs transition-colors cursor-pointer"
+              >
+                <span className="font-bold text-indigo-600 dark:text-indigo-400 mr-1.5">
+                  Q{idx + 1}.
+                </span>
+                <span className="text-[var(--text-primary)] line-clamp-2">
+                  {q.rawMarkdown.replace(/\s+/g, ' ').slice(0, 110)}
+                </span>
+              </button>
+            ))}
+          </div>
+        </aside>
+      )}
+
+      {/* Floating Quote-Reply Pill when user highlights text inside messages */}
+      {selectedQuoteText && !readerMode && !isStreaming && (
+        <div className="fixed bottom-32 left-1/2 -translate-x-1/2 z-40">
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleQuoteSelectedText}
+            data-testid="quote-reply-btn"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xl cursor-pointer"
+          >
+            <Quote className="w-3.5 h-3.5" />
+            <span>Ask about selected text</span>
+          </button>
+        </div>
+      )}
+
+      <div
+        ref={messagesWrapRef}
+        className={`flex-1 overflow-y-auto px-4 sm:px-6 ${readerMode ? 'py-10' : 'py-6'}`}
+        data-testid="chat-messages-container"
+      >
+        <div className={`${readerMode ? 'max-w-2xl' : 'max-w-3xl'} mx-auto space-y-5`}>
+          {readerMode && activeConversation && (
+            <header className="pb-4 border-b border-[var(--border-subtle)]">
+              <h1 className="text-2xl font-bold tracking-tight">{activeConversation.title}</h1>
+              <p className="text-xs text-[var(--text-secondary)] mt-1">
+                Reader Mode · {activeMessages.length} messages · Press Esc or click Exit Reader Mode anytime
+              </p>
+            </header>
+          )}
           {activeMessages.length === 0 ? (
-            <div className="py-12 sm:py-20 text-center space-y-5">
+            <div className="py-10 sm:py-16 text-center space-y-5">
               <div className="w-14 h-14 rounded-2xl bg-indigo-600/12 text-indigo-600 dark:text-indigo-400 mx-auto flex items-center justify-center">
                 <Sparkles className="w-7 h-7" />
               </div>
@@ -726,6 +1085,30 @@ export const ChatView: React.FC = () => {
                   universal EPUB 3 ebooks for Kindle, Kobo, and any e-reader.
                 </p>
               </div>
+
+              {/* Quick Persona Picker Cards on New Chat */}
+              <div className="flex flex-wrap items-center justify-center gap-1.5 max-w-xl mx-auto">
+                {allPersonas.map((persona) => {
+                  const selected = persona.id === activePersonaId;
+                  return (
+                    <button
+                      key={persona.id}
+                      type="button"
+                      onClick={() => setConversationPersona(persona.id)}
+                      data-testid={`persona-pill-${persona.id}`}
+                      title={persona.description}
+                      className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                        selected
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-indigo-400 hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      {persona.name}
+                    </button>
+                  );
+                })}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-w-xl mx-auto text-left pt-2">
                 {[
                   'Compare the trade-offs of Raft vs. Paxos consensus with a comparison table and pseudocode.',
@@ -745,24 +1128,53 @@ export const ChatView: React.FC = () => {
               </div>
             </div>
           ) : (
-            activeMessages.map((msg) => (
-              <MessageBubble
-                key={msg.id}
-                msg={msg}
-                accounts={accounts}
-                isStreaming={isStreaming}
-                onRegenerate={regenerateAssistantMessage}
-                onSwitchAndRetry={switchModelAndRetryMessage}
-                onSwitchAccountAndRetry={switchAccountAndRetryMessage}
-                onEditResend={editAndResendUserMessage}
-                onDelete={deleteSingleMessage}
-              />
-            ))
+            <>
+              {activeMessages.map((msg) => (
+                <MessageBubble
+                  key={msg.id}
+                  msg={msg}
+                  accounts={accounts}
+                  isStreaming={isStreaming}
+                  readerMode={readerMode}
+                  onRegenerate={regenerateAssistantMessage}
+                  onSwitchAndRetry={switchModelAndRetryMessage}
+                  onSwitchAccountAndRetry={switchAccountAndRetryMessage}
+                  onEditResend={editAndResendUserMessage}
+                  onToggleStar={toggleStarMessage}
+                  onBranch={branchConversationFromMessage}
+                  onDelete={deleteSingleMessage}
+                />
+              ))}
+
+              {/* One-Tap Follow-Up Prompt Chips below the latest completed assistant reply */}
+              {!readerMode &&
+                !isStreaming &&
+                activeMessages.length > 0 &&
+                activeMessages[activeMessages.length - 1].role === 'assistant' &&
+                activeMessages[activeMessages.length - 1].status === 'complete' && (
+                  <div
+                    data-testid="follow-up-chips"
+                    className="flex flex-wrap items-center gap-1.5 pt-1"
+                  >
+                    {followUpChips.map((chip) => (
+                      <button
+                        key={chip}
+                        type="button"
+                        onClick={() => sendMessage(chip)}
+                        className="px-3 py-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-card)] hover:border-indigo-400 hover:bg-indigo-600/8 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                      >
+                        {chip}
+                      </button>
+                    ))}
+                  </div>
+                )}
+            </>
           )}
           <div ref={scrollEndRef} />
         </div>
       </div>
 
+      {!readerMode && (
       <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-card)] px-4 py-2.5">
         <form onSubmit={handleSubmit} className="max-w-3xl mx-auto space-y-2">
           {/* Compact On-Screen Last-Query Usage & Credits / Budget Strip */}
@@ -944,6 +1356,7 @@ export const ChatView: React.FC = () => {
 
           <div className="flex items-end gap-2 rounded-2xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 p-2">
             <textarea
+              ref={composerRef}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={handleKeyDown}
@@ -1001,6 +1414,7 @@ export const ChatView: React.FC = () => {
           </div>
         </form>
       </div>
+      )}
       <ConfirmDialog
         open={confirmDeleteActive && Boolean(activeConversation)}
         title="Delete This Conversation?"
