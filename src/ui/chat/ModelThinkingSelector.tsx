@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import {
   Brain,
+  CheckCircle2,
   ChevronDown,
   Info,
   KeyRound,
   Layers,
+  RefreshCw,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
@@ -14,11 +16,14 @@ import {
   PROVIDER_LIST,
   PROVIDERS,
 } from '@/core/models/capability-registry';
+import { formatRelativeDate } from '@/core/utils/ids';
 import { useApp } from '@/core/store/AppContext';
 
 export const ModelThinkingSelector: React.FC = () => {
   const {
     accounts,
+    syncingAccountIds,
+    testAndDiscoverForAccount,
     getModelsForProvider,
     activeProviderId,
     activeAccountId,
@@ -47,8 +52,12 @@ export const ModelThinkingSelector: React.FC = () => {
     [providerAccounts, activeAccountId],
   );
   const providerModels = useMemo(
-    () => getModelsForProvider(activeProviderId),
-    [getModelsForProvider, activeProviderId],
+    () => getModelsForProvider(activeProviderId, activeAccountId),
+    [getModelsForProvider, activeProviderId, activeAccountId],
+  );
+  const isSyncingModels = Boolean(activeAccount && syncingAccountIds.includes(activeAccount.id));
+  const hasSyncedLiveModels = Boolean(
+    activeAccount?.discoveredModelIds && activeAccount.discoveredModelIds.length > 0,
   );
 
   const handleThinkingChange = (next: ThinkingSelection) => {
@@ -221,23 +230,37 @@ export const ModelThinkingSelector: React.FC = () => {
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
                 <label
                   htmlFor="selector-model-dropdown"
                   className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]"
                 >
                   3. Model
                 </label>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPanelOpen(false);
-                    setActiveNav('models');
-                  }}
-                  className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
-                >
-                  Models &amp; overrides
-                </button>
+                <div className="flex items-center gap-2.5">
+                  {activeAccount && (
+                    <button
+                      type="button"
+                      disabled={isSyncingModels}
+                      onClick={() => testAndDiscoverForAccount(activeAccount.id)}
+                      data-testid="selector-sync-models-btn"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isSyncingModels ? 'animate-spin' : ''}`} />
+                      <span>{isSyncingModels ? 'Syncing…' : 'Sync from key'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPanelOpen(false);
+                      setActiveNav('models');
+                    }}
+                    className="text-xs text-[var(--text-secondary)] hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline cursor-pointer"
+                  >
+                    All models
+                  </button>
+                </div>
               </div>
               <select
                 id="selector-model-dropdown"
@@ -252,6 +275,36 @@ export const ModelThinkingSelector: React.FC = () => {
                   </option>
                 ))}
               </select>
+              <div
+                data-testid="selector-model-source-note"
+                className="mt-1.5 flex items-center gap-1.5 text-xs text-[var(--text-secondary)]"
+              >
+                {isSyncingModels ? (
+                  <>
+                    <RefreshCw className="w-3 h-3 animate-spin text-indigo-500 shrink-0" />
+                    <span>Querying live models for &quot;{activeAccount?.label}&quot;…</span>
+                  </>
+                ) : hasSyncedLiveModels && activeAccount ? (
+                  <>
+                    <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
+                    <span>
+                      Live models for &quot;{activeAccount.label}&quot; ({providerModels.length}{' '}
+                      available
+                      {activeAccount.lastModelsSyncedAt
+                        ? ` · synced ${formatRelativeDate(activeAccount.lastModelsSyncedAt)}`
+                        : ''}
+                      )
+                    </span>
+                  </>
+                ) : activeAccount ? (
+                  <span>
+                    Showing built-in catalog · Tap &quot;Sync from key&quot; to load exact models for{' '}
+                    &quot;{activeAccount.label}&quot;.
+                  </span>
+                ) : (
+                  <span>Add an API key to auto-populate your key&apos;s exact available models.</span>
+                )}
+              </div>
             </div>
 
             <div

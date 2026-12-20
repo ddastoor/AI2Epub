@@ -19,6 +19,7 @@ import { useApp } from '@/core/store/AppContext';
 export const AccountsView: React.FC = () => {
   const {
     accounts,
+    syncingAccountIds,
     vaultStatus,
     isAndroidNative,
     addAccount,
@@ -40,6 +41,7 @@ export const AccountsView: React.FC = () => {
   const [customBaseUrl, setCustomBaseUrl] = useState('');
   const [storageMode, setStorageMode] = useState<CredentialStorageMode>('persistent');
   const [isDefault, setIsDefault] = useState(false);
+  const [savingKey, setSavingKey] = useState(false);
   const [testingId, setTestingId] = useState<string | null>(null);
 
   // Vault Passphrase form (Web)
@@ -57,6 +59,7 @@ export const AccountsView: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSavingKey(true);
     try {
       if (editingId) {
         await updateAccount(editingId, {
@@ -87,6 +90,8 @@ export const AccountsView: React.FC = () => {
         title: 'Could not save API key profile',
         detail: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      setSavingKey(false);
     }
   };
 
@@ -373,10 +378,15 @@ export const AccountsView: React.FC = () => {
             </label>
             <button
               type="submit"
+              disabled={savingKey}
               data-testid="account-save-btn"
-              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-55 text-white text-xs font-semibold cursor-pointer"
             >
-              {editingId ? 'Save Changes' : 'Add API Key Profile'}
+              {savingKey
+                ? 'Saving & Syncing Models…'
+                : editingId
+                  ? 'Save Changes'
+                  : 'Add API Key & Sync Models'}
             </button>
           </div>
         </form>
@@ -435,6 +445,9 @@ export const AccountsView: React.FC = () => {
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-medium">
                                 <CheckCircle2 className="w-2.5 h-2.5" />
                                 Valid
+                                {acc.discoveredModelIds && acc.discoveredModelIds.length > 0
+                                  ? ` · ${acc.discoveredModelIds.length} models`
+                                  : ''}
                               </span>
                             )}
                             {acc.lastHealthStatus === 'invalid' && (
@@ -456,18 +469,22 @@ export const AccountsView: React.FC = () => {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={testingId === acc.id}
-                            onClick={() => handleTest(acc.id)}
-                            data-testid={`test-account-${acc.id}`}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--surface-elevated)] hover:border-indigo-400 border border-[var(--border-subtle)] text-xs font-medium cursor-pointer"
-                          >
-                            <RefreshCw
-                              className={`w-3.5 h-3.5 ${testingId === acc.id ? 'animate-spin' : ''}`}
-                            />
-                            <span>{testingId === acc.id ? 'Testing...' : 'Test & Discover'}</span>
-                          </button>
+                          {(() => {
+                            const isSyncing =
+                              testingId === acc.id || syncingAccountIds.includes(acc.id);
+                            return (
+                              <button
+                                type="button"
+                                disabled={isSyncing}
+                                onClick={() => handleTest(acc.id)}
+                                data-testid={`test-account-${acc.id}`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--surface-elevated)] hover:border-indigo-400 border border-[var(--border-subtle)] text-xs font-medium cursor-pointer"
+                              >
+                                <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+                                <span>{isSyncing ? 'Syncing…' : 'Sync & Test'}</span>
+                              </button>
+                            );
+                          })()}
                           <button
                             type="button"
                             onClick={() => startEdit(acc)}

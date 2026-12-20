@@ -176,62 +176,97 @@ export class GeminiAdapter implements ProviderAdapter {
   ): Promise<AccountValidationResult> {
     const resolvedBase = normalizeBaseUrl(baseUrl, PROVIDERS.gemini.defaultBaseUrl);
     try {
-      const response = await fetch(`${resolvedBase}/models?pageSize=100`, {
-        method: 'GET',
-        headers: {
-          'x-goog-api-key': apiKey.trim(),
-        },
-        signal,
-      });
-
-      if (!response.ok) {
-        const errText = await response.text().catch(() => '');
-        const classified = classifyHttpError(
-          'Google Gemini',
-          response.status,
-          errText,
-          response.headers.get('retry-after'),
-        );
-        return {
-          status: classified.code === 'rate_limit' ? 'rate_limited' : 'invalid',
-          message: classified.message,
-          discoveredModels: [],
-        };
-      }
-
-      const json = (await response.json()) as {
-        models?: Array<{
-          name?: string;
-          displayName?: string;
-          description?: string;
-          inputTokenLimit?: number;
-          outputTokenLimit?: number;
-          supportedGenerationMethods?: string[];
-          thinking?: boolean;
-        }>;
-      };
-
+      const rawModelNames: string[] = [];
+      const seenRaw = new Set<string>();
+      const seenClean = new Set<string>();
       const discovered: ModelDefinition[] = [];
-      for (const m of json.models ?? []) {
-        const methods = m.supportedGenerationMethods ?? [];
-        if (methods.length > 0 && !methods.includes('generateContent')) continue;
-        const cleanId = (m.name || '').replace(/^models\//, '');
-        if (!cleanId || !cleanId.includes('gemini')) continue;
-        discovered.push(
-          resolveDiscoveredModel('gemini', cleanId, 'discovered', {
-            displayName: m.displayName,
-            description: m.description,
-            contextWindow: m.inputTokenLimit,
-            maxOutputTokens: m.outputTokenLimit,
-            geminiThinkingFlag: m.thinking,
-          }),
-        );
-      }
+
+      // Exclude non-chat specialized endpoints (embeddings, Imagen, Veo, TTS, native audio, image-gen-only)
+      const nonChatPattern =
+        /(embedding|imagen|veo|^aqa$|aqa-|tts|native-audio|-audio-|image-generation|flash-image|pro-image|robotics|computer-use|bisection|pro-vision|vision-001)/i;
+
+      let pageToken: string | undefined;
+      let pagesFetched = 0;
+      const MAX_PAGES = 10;
+
+      // Full paginated equivalent of Python `for model in client.models.list():`
+      do {
+        const query = pageToken
+          ? `pageSize=100&pageToken=${encodeURIComponent(pageToken)}`
+          : 'pageSize=100';
+        const response = await fetch(`${resolvedBase}/models?${query}`, {
+          method: 'GET',
+          headers: {
+            'x-goog-api-key': apiKey.trim(),
+          },
+          signal,
+        });
+
+        if (!response.ok) {
+          const errText = await response.text().catch(() => '');
+          const classified = classifyHttpError(
+            'Google Gemini',
+            response.status,
+            errText,
+            response.headers.get('retry-after'),
+          );
+          return {
+            status: classified.code === 'rate_limit' ? 'rate_limited' : 'invalid',
+            message: classified.message,
+            discoveredModels: [],
+          };
+        }
+
+        const json = (await response.json()) as {
+          models?: Array<{
+            name?: string;
+            displayName?: string;
+            description?: string;
+            inputTokenLimit?: number;
+            outputTokenLimit?: number;
+            supportedGenerationMethods?: string[];
+            thinking?: boolean;
+          }>;
+          nextPageToken?: string;
+        };
+
+        for (const m of json.models ?? []) {
+          const rawName = (m.name || '').trim();
+          if (rawName && !seenRaw.has(rawName)) {
+            seenRaw.add(rawName);
+            rawModelNames.push(rawName);
+          }
+
+          const methods = m.supportedGenerationMethods ?? [];
+          if (methods.length > 0 && !methods.includes('generateContent')) continue;
+
+          const cleanId = rawName.replace(/^models\//, '');
+          if (!cleanId || seenClean.has(cleanId) || nonChatPattern.test(cleanId)) continue;
+          seenClean.add(cleanId);
+
+          discovered.push(
+            resolveDiscoveredModel('gemini', cleanId, 'discovered', {
+              displayName: m.displayName,
+              description: m.description,
+              contextWindow: m.inputTokenLimit,
+              maxOutputTokens: m.outputTokenLimit,
+              geminiThinkingFlag: m.thinking,
+            }),
+          );
+        }
+
+        pageToken = json.nextPageToken?.trim() || undefined;
+        pagesFetched++;
+      } while (pageToken && pagesFetched < MAX_PAGES);
+
+      // Sort cleanly so newest Gemini chat models appear first in the dropdown
+      discovered.sort((a, b) => geminiModelSortScore(b.modelId) - geminiModelSortScore(a.modelId) || a.modelId.localeCompare(b.modelId));
 
       return {
         status: 'valid',
-        message: `Key verified. Discovered ${discovered.length} Gemini chat models.`,
+        message: `Key verified. Synced ${discovered.length} chat models (${rawModelNames.length} total from models.list).`,
         discoveredModels: discovered,
+        rawModelNames,
       };
     } catch (err) {
       return {
@@ -241,4 +276,24 @@ export class GeminiAdapter implements ProviderAdapter {
       };
     }
   }
+}
+
+function geminiModelSortScore(modelId: string): number {
+  const id = modelId.toLowerCase();
+  let score = 0;
+  if (/^gemini-3(\.\d+)?/.test(id)) score += 500;
+  else if (/^gemini-2\.5/.test(id)) score += 400;
+  else if (/^gemini-2\.0/.test(id)) score += 300;
+  else if (/^gemini-(pro|flash)-latest/.test(id)) score += 260;
+  else if (/^gemini-1\.5/.test(id)) score += 200;
+  else if (/^gemini-/.test(id)) score += 150;
+  else if (/^gemma-/.test(id)) score += 100;
+
+  if (id.includes('-pro')) score += 25;
+  else if (id.includes('-flash-lite')) score += 10;
+  else if (id.includes('-flash')) score += 20;
+
+  // Prefer canonical aliases over dated snapshots (e.g. gemini-2.5-flash over gemini-2.5-flash-preview-04-17)
+  if (!/-\d{2,4}(-\d{2})?$/.test(id) && !id.includes('-exp')) score += 8;
+  return score;
 }

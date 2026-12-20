@@ -1,5 +1,19 @@
-import React, { useState } from 'react';
-import { Brain, Cpu, Plus, RotateCcw, SlidersHorizontal, Trash2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  Brain,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Cpu,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  SlidersHorizontal,
+  Trash2,
+} from 'lucide-react';
 import type { ModelDefinition, ProviderId, ThinkingCapability } from '@/core/types';
 import {
   getEffectiveThinkingCapability,
@@ -7,11 +21,16 @@ import {
   PROVIDERS,
   UNSUPPORTED_THINKING,
 } from '@/core/models/capability-registry';
+import { formatRelativeDate } from '@/core/utils/ids';
 import { useApp } from '@/core/store/AppContext';
 
 export const ModelsView: React.FC = () => {
   const {
-    models,
+    accounts,
+    syncingAccountIds,
+    testAndDiscoverForAccount,
+    getModelsForProvider,
+    getAllCatalogModelsForProvider,
     preferences,
     updatePreferences,
     addManualModel,
@@ -22,6 +41,12 @@ export const ModelsView: React.FC = () => {
   } = useApp();
 
   const [selectedProvider, setSelectedProvider] = useState<ProviderId>('gemini');
+  const [selectedAccountByProvider, setSelectedAccountByProvider] = useState<
+    Partial<Record<ProviderId, string>>
+  >({});
+  const [viewMode, setViewMode] = useState<'key_live' | 'all_catalog'>('key_live');
+  const [showRawApiList, setShowRawApiList] = useState(false);
+  const [copiedRawList, setCopiedRawList] = useState(false);
   const [manualId, setManualId] = useState('');
   const [manualName, setManualName] = useState('');
   const [manualCtx, setManualCtx] = useState('200000');
@@ -35,7 +60,42 @@ export const ModelsView: React.FC = () => {
   const [overrideMaxTokens, setOverrideMaxTokens] = useState('32768');
   const [overrideAllowOff, setOverrideAllowOff] = useState(true);
 
-  const filteredModels = models.filter((m) => m.providerId === selectedProvider);
+  const providerAccounts = useMemo(
+    () => accounts.filter((a) => a.providerId === selectedProvider),
+    [accounts, selectedProvider],
+  );
+  const selectedAccount = useMemo(() => {
+    const explicitId = selectedAccountByProvider[selectedProvider];
+    return (
+      providerAccounts.find((a) => a.id === explicitId) ??
+      providerAccounts.find((a) => a.id === preferences.defaultAccountByProvider[selectedProvider]) ??
+      providerAccounts.find((a) => a.isDefaultForProvider) ??
+      providerAccounts[0]
+    );
+  }, [
+    providerAccounts,
+    selectedAccountByProvider,
+    selectedProvider,
+    preferences.defaultAccountByProvider,
+  ]);
+
+  const liveKeyModels = useMemo(
+    () => getModelsForProvider(selectedProvider, selectedAccount?.id),
+    [getModelsForProvider, selectedProvider, selectedAccount?.id],
+  );
+  const allCatalogModels = useMemo(
+    () => getAllCatalogModelsForProvider(selectedProvider),
+    [getAllCatalogModelsForProvider, selectedProvider],
+  );
+  const hasSyncedLive = Boolean(
+    selectedAccount?.discoveredModelIds && selectedAccount.discoveredModelIds.length > 0,
+  );
+  const isSyncingSelected = Boolean(
+    selectedAccount && syncingAccountIds.includes(selectedAccount.id),
+  );
+  const filteredModels =
+    viewMode === 'key_live' && hasSyncedLive ? liveKeyModels : allCatalogModels;
+  const rawNames = selectedAccount?.discoveredRawModelNames ?? [];
 
   const openCapabilityEditor = (model: ModelDefinition) => {
     const cap = getEffectiveThinkingCapability(model);
@@ -163,9 +223,167 @@ export const ModelsView: React.FC = () => {
                   : 'bg-[var(--surface-card)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-indigo-400'
               }`}
             >
-              {p.name} ({models.filter((m) => m.providerId === p.id).length})
+              {p.name} ({getModelsForProvider(p.id).length})
             </button>
           ))}
+        </div>
+
+        {/* Live Key Model Discovery Panel (UI Equivalent of client.models.list()) */}
+        <div
+          data-testid="live-models-sync-panel"
+          className="rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-1.5 text-sm font-semibold">
+                <KeyRound className="w-4 h-4 text-indigo-500 shrink-0" />
+                <span>Live Models for Your {PROVIDERS[selectedProvider].shortName} API Key</span>
+              </div>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Automatically queries <code className="text-xs">models.list()</code> using your
+                installed API key so the chat dropdown shows the exact models your key supports.
+              </p>
+            </div>
+
+            {selectedAccount ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {providerAccounts.length > 1 && (
+                  <select
+                    value={selectedAccount.id}
+                    onChange={(e) =>
+                      setSelectedAccountByProvider((prev) => ({
+                        ...prev,
+                        [selectedProvider]: e.target.value,
+                      }))
+                    }
+                    aria-label="Select API key to inspect models"
+                    data-testid="models-account-select"
+                    className="px-2.5 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs"
+                  >
+                    {providerAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.label} ({a.keyPreview})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <button
+                  type="button"
+                  disabled={isSyncingSelected}
+                  onClick={() => testAndDiscoverForAccount(selectedAccount.id)}
+                  data-testid="models-sync-btn"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isSyncingSelected ? 'animate-spin' : ''}`} />
+                  <span>{isSyncingSelected ? 'Syncing Models…' : 'Sync Models from Key'}</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setActiveNav('accounts')}
+                className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Add {PROVIDERS[selectedProvider].shortName} Key
+              </button>
+            )}
+          </div>
+
+          {selectedAccount && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)] text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                {hasSyncedLive ? (
+                  <>
+                    <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-medium">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Synced {liveKeyModels.length} chat models for &quot;{selectedAccount.label}&quot;
+                      {selectedAccount.lastModelsSyncedAt
+                        ? ` (${formatRelativeDate(selectedAccount.lastModelsSyncedAt)})`
+                        : ''}
+                    </span>
+                    <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-elevated)] p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('key_live')}
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                          viewMode === 'key_live'
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        Key&apos;s Live Models ({liveKeyModels.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setViewMode('all_catalog')}
+                        className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                          viewMode === 'all_catalog'
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-[var(--text-secondary)]'
+                        }`}
+                      >
+                        All Catalog ({allCatalogModels.length})
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <span className="text-[var(--text-secondary)]">
+                    Not synced yet for &quot;{selectedAccount.label}&quot; — click{' '}
+                    <strong>Sync Models from Key</strong> to fetch your live model list.
+                  </span>
+                )}
+              </div>
+
+              {rawNames.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowRawApiList((v) => !v)}
+                  data-testid="raw-models-list-toggle"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                >
+                  {showRawApiList ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  )}
+                  <span>Raw models.list() output ({rawNames.length} total)</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {showRawApiList && rawNames.length > 0 && (
+            <div
+              data-testid="raw-models-list-output"
+              className="rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] p-3 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[var(--text-secondary)]">
+                  Exact model names returned by API for &quot;{selectedAccount?.label}&quot;:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(rawNames.join('\n')).then(() => {
+                      setCopiedRawList(true);
+                      setTimeout(() => setCopiedRawList(false), 1500);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-card)] text-xs cursor-pointer"
+                >
+                  {copiedRawList ? (
+                    <Check className="w-3 h-3 text-emerald-500" />
+                  ) : (
+                    <Copy className="w-3 h-3" />
+                  )}
+                  <span>{copiedRawList ? 'Copied' : 'Copy list'}</span>
+                </button>
+              </div>
+              <pre className="max-h-52 overflow-y-auto text-xs font-mono leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap">
+                {rawNames.join('\n')}
+              </pre>
+            </div>
+          )}
         </div>
 
         {/* Add Manual Model ID Form */}

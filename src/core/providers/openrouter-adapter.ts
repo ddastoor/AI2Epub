@@ -240,24 +240,30 @@ export class OpenRouterAdapter implements ProviderAdapter {
         }>;
       };
 
+      const rawModelNames: string[] = [];
       const discovered: ModelDefinition[] = [];
-      for (const item of (json.data ?? []).slice(0, 120)) {
+      const allItems = json.data ?? [];
+      for (const item of allItems) {
         if (!item.id) continue;
-        discovered.push(
-          resolveDiscoveredModel('openrouter', item.id, 'discovered', {
-            displayName: item.name || item.id,
-            description: item.description,
-            contextWindow: item.context_length,
-            maxOutputTokens: item.top_provider?.max_completion_tokens,
-            openRouterSupportedParameters: item.supported_parameters,
-          }),
-        );
+        rawModelNames.push(item.id);
+        if (discovered.length < 250) {
+          discovered.push(
+            resolveDiscoveredModel('openrouter', item.id, 'discovered', {
+              displayName: item.name || item.id,
+              description: item.description,
+              contextWindow: item.context_length,
+              maxOutputTokens: item.top_provider?.max_completion_tokens,
+              openRouterSupportedParameters: item.supported_parameters,
+            }),
+          );
+        }
       }
 
       return {
         status: 'valid',
-        message: `Key verified. Discovered ${discovered.length} OpenRouter models with live reasoning parameter metadata.`,
+        message: `Key verified. Synced ${discovered.length} OpenRouter models (${rawModelNames.length} total).`,
         discoveredModels: discovered,
+        rawModelNames,
       };
     } catch (err) {
       return {

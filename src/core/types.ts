@@ -33,6 +33,12 @@ export interface AccountProfile {
   lastValidatedAt?: string;
   lastHealthStatus: AccountHealthStatus;
   lastHealthMessage?: string;
+  /** Exact chat-compatible model IDs returned by live /models discovery for this specific key */
+  discoveredModelIds?: string[];
+  /** Full raw model names returned by the provider list endpoint (e.g. "models/gemini-2.5-flash") */
+  discoveredRawModelNames?: string[];
+  /** ISO timestamp when live model discovery last succeeded for this key */
+  lastModelsSyncedAt?: string;
   createdAt: string;
   updatedAt: string;
 }

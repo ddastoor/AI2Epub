@@ -75,6 +75,8 @@ export interface AccountValidationResult {
   status: AccountHealthStatus;
   message: string;
   discoveredModels: ModelDefinition[];
+  /** Raw model names/IDs as returned directly by the provider's list endpoint */
+  rawModelNames?: string[];
 }
 
 export interface ProviderAdapter {

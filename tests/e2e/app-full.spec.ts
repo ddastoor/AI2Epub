@@ -59,15 +59,53 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
     await addKey('openai', 'OpenAI Main Key', 'sk-openai-mock-main');
     await addKey('openrouter', 'OpenRouter Key 1', 'sk-or-mock-key');
 
-    // Test & discover on Gemini Key 1
+    // Verify automatic live models.list() discovery ran on BOTH Gemini keys without needing manual Test clicks!
+    await expect(page.getByTestId('provider-accounts-gemini')).toContainText('Valid · 4 models');
+    await expect(page.getByTestId('provider-accounts-gemini')).toContainText('Valid · 2 models');
+
+    // Manual Sync & Test button also continues to work cleanly on demand
     const firstTestBtn = page.locator('[data-testid^="test-account-"]').first();
     await firstTestBtn.click();
-    await expect(page.getByTestId('provider-accounts-gemini')).toContainText('Valid');
+    await expect(page.getByTestId('provider-accounts-gemini')).toContainText('Valid · 4 models');
 
-    // 4. Start New Chat & verify dynamic per-model thinking options + exact API parameter mapping
+    // 4. Start New Chat & verify auto-discovered per-key models + dynamic per-model thinking options
     await page.getByTestId('nav-new-chat').click();
     await page.getByTestId('model-selector-trigger').click();
     await expect(page.getByTestId('model-selector-panel')).toBeVisible();
+
+    // Verify Gemini Key 1 automatically populated its paginated live models into the dropdown!
+    await page.getByTestId('select-provider-gemini').click();
+    await expect(page.getByTestId('selector-model-source-note')).toContainText('Live models for "Gemini Key 1 (Personal)"');
+    const key1ModelValues = await page
+      .getByTestId('selector-model-dropdown')
+      .locator('option')
+      .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value));
+    expect(key1ModelValues).toContain('gemini-2.5-flash-key1-live');
+    expect(key1ModelValues).not.toContain('text-embedding-004');
+    expect(key1ModelValues).not.toContain('gemini-2.5-flash-paid-only');
+
+    // Switch to Gemini Key 2 -> dropdown immediately updates to Key 2's exact models!
+    const key2OptionVal = await page
+      .getByTestId('selector-account-dropdown')
+      .locator('option')
+      .nth(1)
+      .getAttribute('value');
+    await page.getByTestId('selector-account-dropdown').selectOption(key2OptionVal!);
+    await expect(page.getByTestId('selector-model-source-note')).toContainText('Live models for "Gemini Key 2 (Backup)"');
+    const key2ModelValues = await page
+      .getByTestId('selector-model-dropdown')
+      .locator('option')
+      .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value));
+    expect(key2ModelValues).toContain('gemini-2.5-flash-paid-only');
+    expect(key2ModelValues).not.toContain('gemini-2.5-flash-key1-live');
+
+    // Switch back to Gemini Key 1 for the main chat test
+    const key1OptionVal = await page
+      .getByTestId('selector-account-dropdown')
+      .locator('option')
+      .nth(0)
+      .getAttribute('value');
+    await page.getByTestId('selector-account-dropdown').selectOption(key1OptionVal!);
 
     // Select Gemini 3 Flash -> should display Minimal, Low, Medium, High
     await page.getByTestId('select-provider-gemini').click();
@@ -389,6 +427,15 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
     await expect(freshPage.getByTestId('chat-composer-input')).toHaveValue(
       'Prefix note: explain quantum entanglement simply',
     );
+
+    // 14. Verify AI Models view shows live key sync panel & exact raw models.list() API output
+    await freshPage.getByTestId('nav-models').click();
+    await expect(freshPage.getByTestId('live-models-sync-panel')).toBeVisible();
+    await expect(freshPage.getByTestId('raw-models-list-toggle')).toBeVisible();
+    await freshPage.getByTestId('raw-models-list-toggle').click();
+    await expect(freshPage.getByTestId('raw-models-list-output')).toContainText('models/gemini-3-flash-preview');
+    await expect(freshPage.getByTestId('raw-models-list-output')).toContainText('models/gemini-2.5-flash-key1-live');
+    await expect(freshPage.getByTestId('raw-models-list-output')).toContainText('models/text-embedding-004');
 
     await freshPage.close();
   });

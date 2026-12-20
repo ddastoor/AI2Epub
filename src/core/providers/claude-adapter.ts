@@ -199,49 +199,70 @@ export class ClaudeAdapter implements ProviderAdapter {
   ): Promise<AccountValidationResult> {
     const resolvedBase = normalizeBaseUrl(baseUrl, PROVIDERS.claude.defaultBaseUrl);
     try {
-      const response = await fetch(`${resolvedBase}/models?limit=100`, {
-        method: 'GET',
-        headers: {
-          'x-api-key': apiKey.trim(),
-          'anthropic-version': ANTHROPIC_VERSION,
-          'anthropic-dangerous-direct-browser-access': 'true',
-        },
-        signal,
-      });
-
-      if (!response.ok) {
-        const errText = await response.text().catch(() => '');
-        const classified = classifyHttpError(
-          'Anthropic Claude',
-          response.status,
-          errText,
-          response.headers.get('retry-after'),
-        );
-        return {
-          status: classified.code === 'rate_limit' ? 'rate_limited' : 'invalid',
-          message: classified.message,
-          discoveredModels: [],
-        };
-      }
-
-      const json = (await response.json()) as {
-        data?: Array<{ id?: string; display_name?: string }>;
-      };
-
+      const rawModelNames: string[] = [];
+      const seen = new Set<string>();
       const discovered: ModelDefinition[] = [];
-      for (const item of json.data ?? []) {
-        if (!item.id) continue;
-        discovered.push(
-          resolveDiscoveredModel('claude', item.id, 'discovered', {
-            displayName: item.display_name || item.id,
-          }),
-        );
-      }
+
+      let afterId: string | undefined;
+      let pagesFetched = 0;
+      const MAX_PAGES = 10;
+
+      do {
+        const query = afterId
+          ? `limit=100&after_id=${encodeURIComponent(afterId)}`
+          : 'limit=100';
+        const response = await fetch(`${resolvedBase}/models?${query}`, {
+          method: 'GET',
+          headers: {
+            'x-api-key': apiKey.trim(),
+            'anthropic-version': ANTHROPIC_VERSION,
+            'anthropic-dangerous-direct-browser-access': 'true',
+          },
+          signal,
+        });
+
+        if (!response.ok) {
+          const errText = await response.text().catch(() => '');
+          const classified = classifyHttpError(
+            'Anthropic Claude',
+            response.status,
+            errText,
+            response.headers.get('retry-after'),
+          );
+          return {
+            status: classified.code === 'rate_limit' ? 'rate_limited' : 'invalid',
+            message: classified.message,
+            discoveredModels: [],
+          };
+        }
+
+        const json = (await response.json()) as {
+          data?: Array<{ id?: string; display_name?: string }>;
+          has_more?: boolean;
+          last_id?: string;
+        };
+
+        for (const item of json.data ?? []) {
+          const id = (item.id || '').trim();
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          rawModelNames.push(id);
+          discovered.push(
+            resolveDiscoveredModel('claude', id, 'discovered', {
+              displayName: item.display_name || id,
+            }),
+          );
+        }
+
+        afterId = json.has_more && json.last_id ? json.last_id : undefined;
+        pagesFetched++;
+      } while (afterId && pagesFetched < MAX_PAGES);
 
       return {
         status: 'valid',
-        message: `Key verified. Discovered ${discovered.length} Claude models.`,
+        message: `Key verified. Synced ${discovered.length} Claude models.`,
         discoveredModels: discovered,
+        rawModelNames,
       };
     } catch (err) {
       return {

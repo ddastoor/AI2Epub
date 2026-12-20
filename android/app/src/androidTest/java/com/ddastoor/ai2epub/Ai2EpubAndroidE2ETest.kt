@@ -278,6 +278,27 @@ class Ai2EpubAndroidE2ETest {
                               await C.VoiceDictation.stop();
                               await C.VoiceDictation.cancel();
 
+                              // Verify AccountProfile with discoveredModelIds & discoveredRawModelNames persists cleanly in Android SQLite
+                              await C.NativeDatabase.saveAccount({
+                                account: {
+                                  id: 'acct_e2e_gem_live',
+                                  providerId: 'gemini',
+                                  label: 'Gemini Live Models Key',
+                                  storageMode: 'persistent',
+                                  credentialRef: 'e2e_gem_1',
+                                  keyPreview: 'AIza...1',
+                                  isDefaultForProvider: true,
+                                  lastHealthStatus: 'valid',
+                                  discoveredModelIds: ['gemini-3-flash-preview', 'gemini-2.5-pro'],
+                                  discoveredRawModelNames: ['models/gemini-3-flash-preview', 'models/gemini-2.5-pro', 'models/text-embedding-004'],
+                                  lastModelsSyncedAt: '2026-12-20T09:40:00.000Z',
+                                  createdAt: '2026-12-20T09:40:00.000Z',
+                                  updatedAt: '2026-12-20T09:40:00.000Z'
+                                }
+                              });
+                              var acctsList = await C.NativeDatabase.listAccounts();
+                              var savedLiveAcct = acctsList.items.find(function(a) { return a.id === 'acct_e2e_gem_live'; });
+
                               // Create a disposable conversation, delete it via NativeDatabase.deleteConversation,
                               // and verify its messages are removed while main conversation & EPUB editions remain intact
                               var tempConvId = 'android_e2e_temp_delete';
@@ -323,7 +344,8 @@ class Ai2EpubAndroidE2ETest {
                                 readersChecked: typeof readersInfo.kindleInstalled === 'boolean' && typeof readersInfo.koboInstalled === 'boolean',
                                 tempDeletedCleanly: deletedConvLookup.item === null && deletedMsgsLookup.items.length === 0,
                                 editionsPreservedAfterDelete: editionsAfterDelete.items.length === 2,
-                                dictationPluginResponded: typeof dictationAvail.available === 'boolean' && typeof dictationAvail.engine === 'string'
+                                dictationPluginResponded: typeof dictationAvail.available === 'boolean' && typeof dictationAvail.engine === 'string',
+                                accountDiscoveredModelsPersisted: !!(savedLiveAcct && savedLiveAcct.discoveredModelIds && savedLiveAcct.discoveredModelIds.length === 2 && savedLiveAcct.discoveredRawModelNames && savedLiveAcct.discoveredRawModelNames.length === 3)
                               });
                             } catch (e) {
                               window.__e2eAndroidResult = JSON.stringify({ ok: false, error: String(e) });
@@ -362,6 +384,7 @@ class Ai2EpubAndroidE2ETest {
             assertTrue("Conversation deletion check failed: $resultJson", resultJson.contains("\\\"tempDeletedCleanly\\\":true"))
             assertTrue("EPUB preservation after delete failed: $resultJson", resultJson.contains("\\\"editionsPreservedAfterDelete\\\":true"))
             assertTrue("Native VoiceDictation plugin bridge check failed: $resultJson", resultJson.contains("\\\"dictationPluginResponded\\\":true"))
+            assertTrue("Android SQLite discoveredModelIds persistence check failed: $resultJson", resultJson.contains("\\\"accountDiscoveredModelsPersisted\\\":true"))
         }
 
         // Verify SQLite DB persisted cleanly on disk even after ActivityScenario closed!

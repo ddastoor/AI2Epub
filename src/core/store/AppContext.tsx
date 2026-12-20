@@ -102,7 +102,11 @@ interface AppContextValue {
     },
   ) => Promise<void>;
   deleteAccount: (accountId: string) => Promise<void>;
-  testAndDiscoverForAccount: (accountId: string) => Promise<{
+  syncingAccountIds: string[];
+  testAndDiscoverForAccount: (
+    accountId: string,
+    options?: { silent?: boolean; accountOverride?: AccountProfile },
+  ) => Promise<{
     ok: boolean;
     message: string;
     discoveredCount: number;
@@ -110,7 +114,8 @@ interface AppContextValue {
 
   // Models & Capability Registry
   models: ModelDefinition[];
-  getModelsForProvider: (providerId: ProviderId) => ModelDefinition[];
+  getModelsForProvider: (providerId: ProviderId, accountId?: string) => ModelDefinition[];
+  getAllCatalogModelsForProvider: (providerId: ProviderId) => ModelDefinition[];
   getModelById: (providerId: ProviderId, modelId: string) => ModelDefinition | undefined;
   addManualModel: (input: {
     providerId: ProviderId;
@@ -220,6 +225,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const [syncingAccountIds, setSyncingAccountIds] = useState<string[]>([]);
+  const autoSyncedAccountIdsRef = useRef<Set<string>>(new Set());
   const [epubModalConversationId, setEpubModalConversationId] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
@@ -365,7 +372,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       providerAccounts.find((a) => a.isDefaultForProvider) ??
       providerAccounts[0];
 
-    const providerModels = mergedModels.filter((m) => m.providerId === prov);
+    const providerModels = (() => {
+      if (defaultAcc?.discoveredModelIds && defaultAcc.discoveredModelIds.length > 0) {
+        const byModelId = new Map(
+          mergedModels.filter((m) => m.providerId === prov).map((m) => [m.modelId, m]),
+        );
+        const liveList: ModelDefinition[] = [];
+        const seen = new Set<string>();
+        for (const id of defaultAcc.discoveredModelIds) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          liveList.push(byModelId.get(id) ?? resolveDiscoveredModel(prov, id, 'discovered'));
+        }
+        for (const m of mergedModels) {
+          if (m.providerId === prov && m.source === 'manual' && !seen.has(m.modelId)) {
+            seen.add(m.modelId);
+            liveList.push(m);
+          }
+        }
+        if (liveList.length > 0) return liveList;
+      }
+      return mergedModels.filter((m) => m.providerId === prov);
+    })();
     const defaultModelId =
       mergedPrefs.defaultModelByProvider[prov] ?? providerModels[0]?.modelId ?? 'gemini-3-flash-preview';
     const selectedModel =
@@ -464,10 +492,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [vault, updatePreferences, pushToast],
   );
 
-  // Model helpers
-  const getModelsForProvider = useCallback(
+  // Model helpers — scopes dropdown strictly to the selected API key's live discovered models
+  // (plus any manually added models) once synced, falling back gracefully to built-in catalog before first sync.
+  const resolveModelsForAccountList = useCallback(
+    (
+      providerId: ProviderId,
+      account: AccountProfile | undefined,
+      catalog: ModelDefinition[],
+    ): ModelDefinition[] => {
+      const providerCatalog = catalog.filter((m) => m.providerId === providerId);
+      if (account?.discoveredModelIds && account.discoveredModelIds.length > 0) {
+        const byModelId = new Map(providerCatalog.map((m) => [m.modelId, m]));
+        const scoped: ModelDefinition[] = [];
+        const seen = new Set<string>();
+        for (const id of account.discoveredModelIds) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          scoped.push(byModelId.get(id) ?? resolveDiscoveredModel(providerId, id, 'discovered'));
+        }
+        // Always retain user-added manual models alongside live-discovered key models
+        for (const m of providerCatalog) {
+          if (m.source === 'manual' && !seen.has(m.modelId)) {
+            seen.add(m.modelId);
+            scoped.push(m);
+          }
+        }
+        if (scoped.length > 0) return scoped;
+      }
+      return providerCatalog;
+    },
+    [],
+  );
+
+  const getAllCatalogModelsForProvider = useCallback(
     (providerId: ProviderId) => models.filter((m) => m.providerId === providerId),
     [models],
+  );
+
+  const getModelsForProvider = useCallback(
+    (providerId: ProviderId, accountId?: string) => {
+      const targetAccountId =
+        accountId ??
+        (providerId === activeProviderId
+          ? activeAccountId
+          : preferences.defaultAccountByProvider[providerId] ??
+            accounts.find((a) => a.providerId === providerId && a.isDefaultForProvider)?.id ??
+            accounts.find((a) => a.providerId === providerId)?.id);
+      const account = targetAccountId
+        ? accounts.find((a) => a.id === targetAccountId)
+        : undefined;
+      return resolveModelsForAccountList(providerId, account, models);
+    },
+    [
+      models,
+      accounts,
+      activeProviderId,
+      activeAccountId,
+      preferences.defaultAccountByProvider,
+      resolveModelsForAccountList,
+    ],
   );
 
   const getModelById = useCallback(
@@ -485,6 +568,154 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     () => getEffectiveThinkingCapability(activeModel),
     [activeModel],
   );
+
+  // Live model discovery & key validation (UI equivalent of client.models.list())
+  const testAndDiscoverForAccount = useCallback(
+    async (
+      accountId: string,
+      options?: { silent?: boolean; accountOverride?: AccountProfile },
+    ) => {
+      const account = options?.accountOverride ?? accounts.find((a) => a.id === accountId);
+      if (!account) {
+        return { ok: false, message: 'Account profile not found.', discoveredCount: 0 };
+      }
+
+      setSyncingAccountIds((prev) => (prev.includes(account.id) ? prev : [...prev, account.id]));
+      try {
+        const rawKey = await vault.getSecret(account.credentialRef);
+        if (!rawKey) {
+          return {
+            ok: false,
+            message:
+              vaultStatus?.isLocked
+                ? 'Credential Vault is locked. Unlock it first.'
+                : 'No API key found for this profile (session-only keys clear on restart).',
+            discoveredCount: 0,
+          };
+        }
+
+        const adapter = getProviderAdapter(account.providerId);
+        const result = await adapter.validateAndDiscoverModels(rawKey, account.customBaseUrl);
+        const now = nowIso();
+        const discoveredIds = result.discoveredModels.map((m) => m.modelId);
+
+        // Re-read the latest persisted account row so concurrent edits (e.g. default flag changes) are never clobbered
+        const latestAccounts = await storage.listAccounts();
+        const freshAccount = latestAccounts.find((a) => a.id === account.id);
+        if (!freshAccount) {
+          return { ok: false, message: 'Account was removed while syncing.', discoveredCount: 0 };
+        }
+
+        const updatedAccount: AccountProfile = {
+          ...freshAccount,
+          lastValidatedAt: now,
+          lastHealthStatus: result.status,
+          lastHealthMessage: result.message,
+          discoveredModelIds:
+            discoveredIds.length > 0 ? discoveredIds : freshAccount.discoveredModelIds,
+          discoveredRawModelNames:
+            result.rawModelNames && result.rawModelNames.length > 0
+              ? result.rawModelNames
+              : freshAccount.discoveredRawModelNames,
+          lastModelsSyncedAt: discoveredIds.length > 0 ? now : freshAccount.lastModelsSyncedAt,
+          updatedAt: now,
+        };
+        await storage.saveAccount(updatedAccount);
+        setAccounts(await storage.listAccounts());
+
+        let latestModels = models;
+        if (result.discoveredModels.length > 0) {
+          // Preserve any existing user capability overrides while merging newly discovered models
+          const currentById = new Map(models.map((m) => [m.compositeId, m]));
+          const toSave: ModelDefinition[] = result.discoveredModels.map((disc) => {
+            const prev = currentById.get(disc.compositeId);
+            return prev?.userCapabilityOverride
+              ? { ...disc, userCapabilityOverride: prev.userCapabilityOverride }
+              : disc;
+          });
+          await storage.saveModels(toSave);
+          latestModels = mergeWithBuiltinModels(await storage.listModels());
+          setModels(latestModels);
+
+          // If this account is currently active (or no account was active yet for activeProviderId),
+          // ensure activeModelId is valid for this key's exact live model list!
+          const isRelevantActive =
+            account.providerId === activeProviderId &&
+            (!activeAccountId || activeAccountId === account.id);
+          if (isRelevantActive) {
+            const scoped = resolveModelsForAccountList(
+              account.providerId,
+              updatedAccount,
+              latestModels,
+            );
+            const stillValid = scoped.some((m) => m.modelId === activeModelId);
+            if (!stillValid && scoped.length > 0) {
+              const preferredId = preferences.defaultModelByProvider[account.providerId];
+              const chosen = scoped.find((m) => m.modelId === preferredId) ?? scoped[0];
+              setActiveModelId(chosen.modelId);
+              const cap = getEffectiveThinkingCapability(chosen);
+              const savedPref = preferences.perModelThinkingPrefs[chosen.compositeId];
+              const validated = validateThinkingSelection(cap, savedPref);
+              setActiveThinkingSelection(validated.selection);
+              setThinkingAdjustmentNotice(validated.adjustmentReason ?? null);
+            }
+          }
+        }
+
+        const ok = result.status === 'valid';
+        if (!options?.silent) {
+          pushToast({
+            kind: ok ? 'success' : result.status === 'rate_limited' ? 'warning' : 'error',
+            title: ok ? `${account.label} Verified` : `${account.label}: ${result.status}`,
+            detail: result.message,
+          });
+        }
+
+        return {
+          ok,
+          message: result.message,
+          discoveredCount: result.discoveredModels.length,
+        };
+      } finally {
+        setSyncingAccountIds((prev) => prev.filter((id) => id !== account.id));
+      }
+    },
+    [
+      accounts,
+      vault,
+      vaultStatus,
+      storage,
+      models,
+      mergeWithBuiltinModels,
+      activeProviderId,
+      activeAccountId,
+      activeModelId,
+      preferences.defaultModelByProvider,
+      preferences.perModelThinkingPrefs,
+      resolveModelsForAccountList,
+      pushToast,
+    ],
+  );
+
+  // Automatically sync live models on startup for previously saved keys that haven't synced yet
+  useEffect(() => {
+    if (!isReady || vaultStatus?.isLocked || accounts.length === 0) return;
+    const unsynced = accounts.filter(
+      (acc) =>
+        (!acc.discoveredModelIds || acc.discoveredModelIds.length === 0) &&
+        !autoSyncedAccountIdsRef.current.has(acc.id),
+    );
+    if (unsynced.length === 0) return;
+
+    // Prioritize the currently active account first
+    const ordered = [...unsynced].sort((a, b) =>
+      a.id === activeAccountId ? -1 : b.id === activeAccountId ? 1 : 0,
+    );
+    for (const acc of ordered) {
+      autoSyncedAccountIdsRef.current.add(acc.id);
+      testAndDiscoverForAccount(acc.id, { silent: true, accountOverride: acc }).catch(() => {});
+    }
+  }, [isReady, vaultStatus?.isLocked, accounts, activeAccountId, testAndDiscoverForAccount]);
 
   // Account CRUD (Multiple API keys per provider)
   const addAccount = useCallback(
@@ -540,14 +771,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveAccountId(profile.id);
       }
 
+      // Immediately kick off live models.list() discovery in the background without blocking the form!
+      autoSyncedAccountIdsRef.current.add(profile.id);
+      void testAndDiscoverForAccount(profile.id, {
+        silent: false,
+        accountOverride: profile,
+      }).catch(() => {});
+
       pushToast({
-        kind: 'success',
+        kind: 'info',
         title: `Saved "${profile.label}"`,
-        detail: `${PROVIDERS[profile.providerId].name} profile ready.`,
+        detail: `Syncing available ${PROVIDERS[profile.providerId].shortName} models for this key…`,
       });
       return profile;
     },
-    [accounts, vault, storage, updatePreferences, activeProviderId, activeAccountId, pushToast],
+    [
+      accounts,
+      vault,
+      storage,
+      updatePreferences,
+      activeProviderId,
+      activeAccountId,
+      testAndDiscoverForAccount,
+      pushToast,
+    ],
   );
 
   const updateAccount = useCallback(
@@ -566,6 +813,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const now = nowIso();
 
       const nextStorageMode = patch.storageMode ?? existing.storageMode;
+      const keyOrBaseChanged = Boolean(
+        (patch.rawApiKey && patch.rawApiKey.trim()) ||
+          (patch.customBaseUrl !== undefined &&
+            patch.customBaseUrl.trim() !== (existing.customBaseUrl || '')),
+      );
       if (patch.rawApiKey && patch.rawApiKey.trim()) {
         await vault.setSecret(existing.credentialRef, patch.rawApiKey.trim(), nextStorageMode);
       } else if (patch.storageMode && patch.storageMode !== existing.storageMode) {
@@ -606,9 +858,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           defaultAccountByProvider: { [nextAccount.providerId]: nextAccount.id },
         });
       }
-      pushToast({ kind: 'success', title: `Updated "${nextAccount.label}"` });
+
+      if (keyOrBaseChanged) {
+        void testAndDiscoverForAccount(nextAccount.id, {
+          silent: false,
+          accountOverride: nextAccount,
+        }).catch(() => {});
+        pushToast({
+          kind: 'info',
+          title: `Updated "${nextAccount.label}"`,
+          detail: 'Re-syncing available models for the updated key…',
+        });
+      } else {
+        pushToast({ kind: 'success', title: `Updated "${nextAccount.label}"` });
+      }
     },
-    [accounts, vault, storage, updatePreferences, pushToast],
+    [accounts, vault, storage, updatePreferences, testAndDiscoverForAccount, pushToast],
   );
 
   const deleteAccount = useCallback(
@@ -626,66 +891,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pushToast({ kind: 'info', title: `Removed API key "${target.label}"` });
     },
     [accounts, vault, storage, activeAccountId, activeProviderId, pushToast],
-  );
-
-  const testAndDiscoverForAccount = useCallback(
-    async (accountId: string) => {
-      const account = accounts.find((a) => a.id === accountId);
-      if (!account) {
-        return { ok: false, message: 'Account profile not found.', discoveredCount: 0 };
-      }
-      const rawKey = await vault.getSecret(account.credentialRef);
-      if (!rawKey) {
-        return {
-          ok: false,
-          message:
-            vaultStatus?.isLocked
-              ? 'Credential Vault is locked. Unlock it first.'
-              : 'No API key found for this profile (session-only keys clear on restart).',
-          discoveredCount: 0,
-        };
-      }
-
-      const adapter = getProviderAdapter(account.providerId);
-      const result = await adapter.validateAndDiscoverModels(rawKey, account.customBaseUrl);
-      const now = nowIso();
-      const updatedAccount: AccountProfile = {
-        ...account,
-        lastValidatedAt: now,
-        lastHealthStatus: result.status,
-        lastHealthMessage: result.message,
-        updatedAt: now,
-      };
-      await storage.saveAccount(updatedAccount);
-      setAccounts(await storage.listAccounts());
-
-      if (result.discoveredModels.length > 0) {
-        // Preserve any existing user capability overrides while merging newly discovered models
-        const currentById = new Map(models.map((m) => [m.compositeId, m]));
-        const toSave: ModelDefinition[] = result.discoveredModels.map((disc) => {
-          const prev = currentById.get(disc.compositeId);
-          return prev?.userCapabilityOverride
-            ? { ...disc, userCapabilityOverride: prev.userCapabilityOverride }
-            : disc;
-        });
-        await storage.saveModels(toSave);
-        setModels(mergeWithBuiltinModels(await storage.listModels()));
-      }
-
-      const ok = result.status === 'valid';
-      pushToast({
-        kind: ok ? 'success' : result.status === 'rate_limited' ? 'warning' : 'error',
-        title: ok ? `${account.label} Verified` : `${account.label}: ${result.status}`,
-        detail: result.message,
-      });
-
-      return {
-        ok,
-        message: result.message,
-        discoveredCount: result.discoveredModels.length,
-      };
-    },
-    [accounts, vault, vaultStatus, storage, models, mergeWithBuiltinModels, pushToast],
   );
 
   // Manual models & capability overrides
@@ -790,7 +995,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const nextAccId = chosenAccount?.id;
       setActiveAccountId(nextAccId);
 
-      const provModels = models.filter((m) => m.providerId === providerId);
+      const provModels = resolveModelsForAccountList(providerId, chosenAccount, models);
       const preferredModelId = preferences.defaultModelByProvider[providerId];
       const chosenModel =
         provModels.find((m) => m.modelId === preferredModelId) ?? provModels[0];
@@ -812,21 +1017,81 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         nextModelId,
         validated.selection,
       );
+
+      if (
+        chosenAccount &&
+        (!chosenAccount.discoveredModelIds || chosenAccount.discoveredModelIds.length === 0) &&
+        !autoSyncedAccountIdsRef.current.has(chosenAccount.id)
+      ) {
+        autoSyncedAccountIdsRef.current.add(chosenAccount.id);
+        testAndDiscoverForAccount(chosenAccount.id, {
+          silent: true,
+          accountOverride: chosenAccount,
+        }).catch(() => {});
+      }
     },
-    [accounts, models, preferences, persistSelectionToActiveConversation],
+    [
+      accounts,
+      models,
+      preferences,
+      resolveModelsForAccountList,
+      persistSelectionToActiveConversation,
+      testAndDiscoverForAccount,
+    ],
   );
 
   const selectAccount = useCallback(
     async (accountId: string | undefined) => {
       setActiveAccountId(accountId);
+      const chosenAccount = accountId ? accounts.find((a) => a.id === accountId) : undefined;
+      const scopedModels = resolveModelsForAccountList(activeProviderId, chosenAccount, models);
+
+      let nextModelId = activeModelId;
+      let nextThinking = activeThinkingSelection;
+      if (scopedModels.length > 0 && !scopedModels.some((m) => m.modelId === activeModelId)) {
+        const preferred = preferences.defaultModelByProvider[activeProviderId];
+        const fallbackModel = scopedModels.find((m) => m.modelId === preferred) ?? scopedModels[0];
+        nextModelId = fallbackModel.modelId;
+        setActiveModelId(nextModelId);
+        const cap = getEffectiveThinkingCapability(fallbackModel);
+        const savedPref = preferences.perModelThinkingPrefs[fallbackModel.compositeId];
+        const validated = validateThinkingSelection(cap, savedPref);
+        nextThinking = validated.selection;
+        setActiveThinkingSelection(nextThinking);
+        setThinkingAdjustmentNotice(validated.adjustmentReason ?? null);
+      }
+
       await persistSelectionToActiveConversation(
         activeProviderId,
         accountId,
-        activeModelId,
-        activeThinkingSelection,
+        nextModelId,
+        nextThinking,
       );
+
+      if (
+        chosenAccount &&
+        (!chosenAccount.discoveredModelIds || chosenAccount.discoveredModelIds.length === 0) &&
+        !autoSyncedAccountIdsRef.current.has(chosenAccount.id)
+      ) {
+        autoSyncedAccountIdsRef.current.add(chosenAccount.id);
+        testAndDiscoverForAccount(chosenAccount.id, {
+          silent: true,
+          accountOverride: chosenAccount,
+        }).catch(() => {});
+      }
     },
-    [activeProviderId, activeModelId, activeThinkingSelection, persistSelectionToActiveConversation],
+    [
+      accounts,
+      models,
+      activeProviderId,
+      activeModelId,
+      activeThinkingSelection,
+      preferences.defaultModelByProvider,
+      preferences.perModelThinkingPrefs,
+      resolveModelsForAccountList,
+      persistSelectionToActiveConversation,
+      testAndDiscoverForAccount,
+    ],
   );
 
   const selectModel = useCallback(
@@ -1628,9 +1893,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addAccount,
     updateAccount,
     deleteAccount,
+    syncingAccountIds,
     testAndDiscoverForAccount,
     models,
     getModelsForProvider,
+    getAllCatalogModelsForProvider,
     getModelById,
     addManualModel,
     saveModelCapabilityOverride,

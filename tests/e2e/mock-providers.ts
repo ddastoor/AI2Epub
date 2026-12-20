@@ -70,6 +70,60 @@ export async function installMockProviderRoutes(page: Page): Promise<MockRouterC
     }
 
     if (entry.method === 'GET' && entry.url.includes('/models')) {
+      const key = entry.headers['x-goog-api-key'] || '';
+      if (key === 'AIza-mock-key-2') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            models: [
+              {
+                name: 'models/gemini-2.5-pro',
+                displayName: 'Gemini 2.5 Pro',
+                inputTokenLimit: 1048576,
+                outputTokenLimit: 65536,
+                supportedGenerationMethods: ['generateContent'],
+                thinking: true,
+              },
+              {
+                name: 'models/gemini-2.5-flash-paid-only',
+                displayName: 'Gemini 2.5 Flash (Key 2 Exclusive)',
+                inputTokenLimit: 1048576,
+                outputTokenLimit: 65536,
+                supportedGenerationMethods: ['generateContent'],
+                thinking: true,
+              },
+            ],
+          }),
+        });
+      }
+
+      if (entry.url.includes('pageToken=page2')) {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            models: [
+              {
+                name: 'models/gemini-2.0-flash',
+                displayName: 'Gemini 2.0 Flash',
+                inputTokenLimit: 1048576,
+                outputTokenLimit: 8192,
+                supportedGenerationMethods: ['generateContent'],
+              },
+              {
+                name: 'models/gemini-2.5-flash-key1-live',
+                displayName: 'Gemini 2.5 Flash (Key 1 Live)',
+                inputTokenLimit: 1048576,
+                outputTokenLimit: 65536,
+                supportedGenerationMethods: ['generateContent'],
+                thinking: true,
+              },
+            ],
+          }),
+        });
+      }
+
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -91,7 +145,13 @@ export async function installMockProviderRoutes(page: Page): Promise<MockRouterC
               supportedGenerationMethods: ['generateContent'],
               thinking: true,
             },
+            {
+              name: 'models/text-embedding-004',
+              displayName: 'Text Embedding 004',
+              supportedGenerationMethods: ['embedContent'],
+            },
           ],
+          nextPageToken: 'page2',
         }),
       });
     }

@@ -231,21 +231,27 @@ export class OpenAiAdapter implements ProviderAdapter {
         data?: Array<{ id?: string }>;
       };
 
-      const chatPattern = /^(gpt-|o[134](-|$)|chatgpt-)/i;
+      const rawModelNames: string[] = [];
+      const seen = new Set<string>();
+      const chatPattern = /^(gpt-|o[134](-|$)|chatgpt-|codex-)/i;
       const excludePattern = /(audio|realtime|transcribe|tts|whisper|dall-e|embedding|moderation|sora|image)/i;
       const discovered: ModelDefinition[] = [];
       for (const item of json.data ?? []) {
-        if (!item.id) continue;
-        if (!chatPattern.test(item.id) || excludePattern.test(item.id)) continue;
-        discovered.push(resolveDiscoveredModel('openai', item.id, 'discovered'));
+        const id = (item.id || '').trim();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        rawModelNames.push(id);
+        if (!chatPattern.test(id) || excludePattern.test(id)) continue;
+        discovered.push(resolveDiscoveredModel('openai', id, 'discovered'));
       }
 
       discovered.sort((a, b) => a.modelId.localeCompare(b.modelId));
 
       return {
         status: 'valid',
-        message: `Key verified. Discovered ${discovered.length} OpenAI chat/reasoning models.`,
+        message: `Key verified. Synced ${discovered.length} OpenAI chat/reasoning models (${rawModelNames.length} total).`,
         discoveredModels: discovered,
+        rawModelNames,
       };
     } catch (err) {
       return {
