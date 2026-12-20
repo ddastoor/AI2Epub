@@ -367,11 +367,11 @@ export const AppShell: React.FC<AppShellProps> = ({ children }) => {
         </nav>
       </div>
 
-      {/* Global Toast Notifications */}
+      {/* Global Toast Notifications (top-right so they never block the Send/Mic composer buttons) */}
       {toasts.length > 0 && (
         <div
           aria-live="polite"
-          className="fixed bottom-16 md:bottom-5 right-4 z-[70] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"
+          className="fixed top-16 md:top-4 right-4 z-[70] flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)] pointer-events-none"
         >
           {toasts.map((toast) => {
             const Icon =

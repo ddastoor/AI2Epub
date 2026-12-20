@@ -1,5 +1,6 @@
 import type {
   AccountHealthStatus,
+  AccountProfile,
   MessageUsageMetadata,
   ModelDefinition,
   ProviderId,
@@ -10,6 +11,7 @@ import type {
 export type ProviderErrorCode =
   | 'invalid_key'
   | 'rate_limit'
+  | 'out_of_credits'
   | 'model_unavailable'
   | 'unsupported_thinking'
   | 'context_limit'
@@ -81,6 +83,8 @@ export interface AccountValidationResult {
   discoveredModels: ModelDefinition[];
   /** Raw model names/IDs as returned directly by the provider's list endpoint */
   rawModelNames?: string[];
+  /** Live credit balance snapshot when exposed by the provider API (OpenRouter) */
+  liveCreditsInfo?: AccountProfile['liveCreditsInfo'];
 }
 
 export interface ProviderAdapter {
@@ -100,6 +104,11 @@ export interface ProviderAdapter {
     baseUrl?: string,
     signal?: AbortSignal,
   ): Promise<AccountValidationResult>;
+  fetchLiveCredits?(
+    apiKey: string,
+    baseUrl?: string,
+    signal?: AbortSignal,
+  ): Promise<AccountProfile['liveCreditsInfo'] | null>;
 }
 
 export function classifyHttpError(
@@ -137,6 +146,24 @@ export function classifyHttpError(
     });
   }
 
+  if (
+    status === 402 ||
+    lower.includes('credit balance is too low') ||
+    lower.includes('insufficient_quota') ||
+    lower.includes('insufficient credits') ||
+    lower.includes('exceeded your current quota') ||
+    lower.includes('billing hard limit') ||
+    lower.includes('out of credits')
+  ) {
+    return new ProviderError({
+      message: `${providerName} credits/quota exhausted (${status}): ${snippet}`,
+      code: 'out_of_credits',
+      httpStatus: status,
+      guidance:
+        'Switch to a lighter/lower-cost model, switch to a backup API key, or add credits in your provider billing console.',
+    });
+  }
+
   if (status === 429 || lower.includes('rate limit') || lower.includes('quota')) {
     const retryAfter = retryAfterHeader ? Number(retryAfterHeader) : undefined;
     return new ProviderError({
@@ -145,7 +172,7 @@ export function classifyHttpError(
       httpStatus: status,
       retryAfterSeconds: Number.isFinite(retryAfter) ? retryAfter : undefined,
       guidance:
-        'Wait briefly before retrying, or switch to another API key profile configured for this provider.',
+        'Wait briefly before retrying, switch to a lighter model, or switch to another API key profile configured for this provider.',
     });
   }
 

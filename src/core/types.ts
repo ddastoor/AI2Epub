@@ -41,6 +41,31 @@ export interface AccountProfile {
   unavailableModelIds?: string[];
   /** ISO timestamp when live model discovery last succeeded for this key */
   lastModelsSyncedAt?: string;
+  /** Live credit balance snapshot fetched from provider API (natively supported by OpenRouter) */
+  liveCreditsInfo?: {
+    limitUsd: number | null;
+    remainingUsd: number | null;
+    usageUsd: number;
+    usageDailyUsd?: number;
+    isFreeTier?: boolean;
+    fetchedAt: string;
+  };
+  /** Optional user-entered starting credit/budget in USD for local tracking */
+  userBudgetLimitUsd?: number;
+  /** Cumulative local usage counters tracked across queries made with this key */
+  localUsageStats?: {
+    totalRequests: number;
+    totalInputTokens: number;
+    totalOutputTokens: number;
+    totalReasoningTokens: number;
+    totalEstimatedCostUsd: number;
+    lastQueryInputTokens?: number;
+    lastQueryOutputTokens?: number;
+    lastQueryReasoningTokens?: number;
+    lastQueryCostUsd?: number;
+    lastQueryIsExactCost?: boolean;
+    lastQueryAt?: string;
+  };
   createdAt: string;
   updatedAt: string;
 }
@@ -151,6 +176,10 @@ export interface MessageUsageMetadata {
   outputTokens?: number;
   reasoningTokens?: number;
   totalTokens?: number;
+  /** Exact USD cost when returned directly by the provider (e.g., OpenRouter) */
+  exactCostUsd?: number;
+  /** Transparent estimated USD cost computed from published token rates */
+  estimatedCostUsd?: number;
 }
 
 export type MessageStatus = 'streaming' | 'complete' | 'interrupted' | 'error';
@@ -176,8 +205,12 @@ export interface ChatMessage {
   usageMetadata?: MessageUsageMetadata;
   status: MessageStatus;
   errorDetails?: string;
-  /** Optional replacement model ID suggested when a provider returns a 404/unavailable model error */
+  /** Classified error code for tailored recovery UI (e.g., model_unavailable, out_of_credits, rate_limit) */
+  errorCode?: string;
+  /** Optional replacement model ID suggested when a provider returns a 404/quota error */
   suggestedReplacementModelId?: string;
+  /** Optional backup API key profile ID suggested on quota/out-of-credits errors */
+  suggestedBackupAccountId?: string;
   createdAt: string;
   updatedAt: string;
 }

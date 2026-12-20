@@ -6,8 +6,11 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Coins,
   Copy,
   Edit3,
+  ExternalLink,
+  KeyRound,
   Mic,
   MicOff,
   Pencil,
@@ -18,12 +21,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { ChatMessage } from '@/core/types';
+import type { AccountProfile, ChatMessage } from '@/core/types';
 import { renderChatMarkdownToHtml } from '@/core/chat/markdown-ui';
 import {
   formatThinkingSelectionShort,
   PROVIDERS,
 } from '@/core/models/capability-registry';
+import { formatUsd, PROVIDER_BILLING_URLS } from '@/core/usage/pricing-and-usage';
 import { useApp } from '@/core/store/AppContext';
 import { getPlatformServices } from '@/platform';
 import type { DictationState } from '@/platform/storage-types';
@@ -68,12 +72,23 @@ const MessageMarkdownBody: React.FC<{ markdown: string }> = React.memo(({ markdo
 
 const MessageBubble: React.FC<{
   msg: ChatMessage;
+  accounts: AccountProfile[];
   isStreaming: boolean;
   onRegenerate: (id: string) => void;
   onSwitchAndRetry: (id: string, replacementModelId: string) => void;
+  onSwitchAccountAndRetry: (id: string, backupAccountId: string) => void;
   onEditResend: (id: string, text: string) => void;
   onDelete: (id: string) => void;
-}> = ({ msg, isStreaming, onRegenerate, onSwitchAndRetry, onEditResend, onDelete }) => {
+}> = ({
+  msg,
+  accounts,
+  isStreaming,
+  onRegenerate,
+  onSwitchAndRetry,
+  onSwitchAccountAndRetry,
+  onEditResend,
+  onDelete,
+}) => {
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(msg.rawMarkdown);
@@ -141,7 +156,7 @@ const MessageBubble: React.FC<{
           </div>
 
           {!isUser && msg.usageMetadata && (
-            <div className="flex items-center gap-2 text-xs font-mono text-[var(--text-secondary)]">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-[var(--text-secondary)]">
               {msg.usageMetadata.inputTokens !== undefined && (
                 <span>in {msg.usageMetadata.inputTokens.toLocaleString()}</span>
               )}
@@ -154,6 +169,23 @@ const MessageBubble: React.FC<{
                     reasoning {msg.usageMetadata.reasoningTokens.toLocaleString()}
                   </span>
                 )}
+              {msg.usageMetadata.exactCostUsd !== undefined ? (
+                <span
+                  data-testid="message-cost-badge"
+                  className="text-emerald-600 dark:text-emerald-400 font-semibold"
+                  title="Exact cost reported by provider API"
+                >
+                  {formatUsd(msg.usageMetadata.exactCostUsd)}
+                </span>
+              ) : msg.usageMetadata.estimatedCostUsd !== undefined ? (
+                <span
+                  data-testid="message-cost-badge"
+                  className="text-emerald-700 dark:text-emerald-400"
+                  title="Estimated cost from published per-token rates"
+                >
+                  est. {formatUsd(msg.usageMetadata.estimatedCostUsd)}
+                </span>
+              ) : null}
             </div>
           )}
         </div>
@@ -238,18 +270,55 @@ const MessageBubble: React.FC<{
             }`}
           >
             <div>{msg.errorDetails}</div>
-            {msg.status === 'error' && msg.suggestedReplacementModelId && !isStreaming && (
-              <div className="pt-0.5">
-                <button
-                  type="button"
-                  onClick={() => onSwitchAndRetry(msg.id, msg.suggestedReplacementModelId!)}
-                  data-testid="switch-and-retry-btn"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Switch to {msg.suggestedReplacementModelId} &amp; Retry</span>
-                </button>
-              </div>
+            {msg.status === 'error' && !isStreaming && (
+              (() => {
+                const backupAcc = msg.suggestedBackupAccountId
+                  ? accounts.find((a) => a.id === msg.suggestedBackupAccountId)
+                  : undefined;
+                const showBillingLink =
+                  msg.errorCode === 'out_of_credits' || msg.errorCode === 'rate_limit';
+                const billingUrl = msg.providerId ? PROVIDER_BILLING_URLS[msg.providerId] : undefined;
+                if (!msg.suggestedReplacementModelId && !backupAcc && !showBillingLink) {
+                  return null;
+                }
+                return (
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    {msg.suggestedReplacementModelId && (
+                      <button
+                        type="button"
+                        onClick={() => onSwitchAndRetry(msg.id, msg.suggestedReplacementModelId!)}
+                        data-testid="switch-and-retry-btn"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Switch to {msg.suggestedReplacementModelId} &amp; Retry</span>
+                      </button>
+                    )}
+                    {backupAcc && (
+                      <button
+                        type="button"
+                        onClick={() => onSwitchAccountAndRetry(msg.id, backupAcc.id)}
+                        data-testid="switch-account-retry-btn"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-indigo-500/40 bg-[var(--surface-card)] hover:border-indigo-500 text-[var(--text-primary)] text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-indigo-500" />
+                        <span>Switch to &quot;{backupAcc.label}&quot; &amp; Retry</span>
+                      </button>
+                    )}
+                    {showBillingLink && billingUrl && (
+                      <a
+                        href={billingUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-rose-500/35 bg-[var(--surface-card)] text-xs font-medium text-[var(--text-primary)] hover:border-indigo-400"
+                      >
+                        <span>Check Billing</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                );
+              })()
             )}
           </div>
         )}
@@ -308,6 +377,9 @@ const MessageBubble: React.FC<{
 
 export const ChatView: React.FC = () => {
   const {
+    accounts,
+    activeProviderId,
+    activeAccountId,
     activeConversation,
     activeMessages,
     editions,
@@ -318,6 +390,8 @@ export const ChatView: React.FC = () => {
     stopGeneration,
     regenerateAssistantMessage,
     switchModelAndRetryMessage,
+    switchAccountAndRetryMessage,
+    refreshLiveCreditsForAccount,
     editAndResendUserMessage,
     deleteSingleMessage,
     renameConversation,
@@ -329,6 +403,21 @@ export const ChatView: React.FC = () => {
     setActiveNav,
     pushToast,
   } = useApp();
+
+  const activeAccount = useMemo(
+    () => accounts.find((a) => a.id === activeAccountId),
+    [accounts, activeAccountId],
+  );
+  const [refreshingCredits, setRefreshingCredits] = useState(false);
+
+  const lastCompletedAssistantMsg = useMemo(() => {
+    for (let i = activeMessages.length - 1; i >= 0; i--) {
+      if (activeMessages[i].role === 'assistant' && activeMessages[i].usageMetadata) {
+        return activeMessages[i];
+      }
+    }
+    return undefined;
+  }, [activeMessages]);
 
   const [draft, setDraft] = useState('');
   const [renaming, setRenaming] = useState(false);
@@ -660,9 +749,11 @@ export const ChatView: React.FC = () => {
               <MessageBubble
                 key={msg.id}
                 msg={msg}
+                accounts={accounts}
                 isStreaming={isStreaming}
                 onRegenerate={regenerateAssistantMessage}
                 onSwitchAndRetry={switchModelAndRetryMessage}
+                onSwitchAccountAndRetry={switchAccountAndRetryMessage}
                 onEditResend={editAndResendUserMessage}
                 onDelete={deleteSingleMessage}
               />
@@ -672,8 +763,146 @@ export const ChatView: React.FC = () => {
         </div>
       </div>
 
-      <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-card)] px-4 py-3">
+      <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-card)] px-4 py-2.5">
         <form onSubmit={handleSubmit} className="max-w-3xl mx-auto space-y-2">
+          {/* Compact On-Screen Last-Query Usage & Credits / Budget Strip */}
+          {activeAccount && (
+            <div
+              data-testid="usage-credits-bar"
+              className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-2.5 py-1.5 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-secondary)]"
+            >
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                <Coins className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                {(() => {
+                  const stats = activeAccount.localUsageStats;
+                  const lastUsage = lastCompletedAssistantMsg?.usageMetadata;
+                  const inTok = lastUsage?.inputTokens ?? stats?.lastQueryInputTokens;
+                  const outTok = lastUsage?.outputTokens ?? stats?.lastQueryOutputTokens;
+                  const reasonTok = lastUsage?.reasoningTokens ?? stats?.lastQueryReasoningTokens;
+                  const exactCost =
+                    lastUsage?.exactCostUsd ??
+                    (stats?.lastQueryIsExactCost ? stats.lastQueryCostUsd : undefined);
+                  const estCost =
+                    lastUsage?.estimatedCostUsd ??
+                    (!stats?.lastQueryIsExactCost ? stats?.lastQueryCostUsd : undefined);
+
+                  if (inTok !== undefined || outTok !== undefined) {
+                    return (
+                      <span data-testid="last-query-usage" className="truncate">
+                        <strong className="text-[var(--text-primary)]">Last query:</strong>{' '}
+                        {(inTok ?? 0).toLocaleString()} in · {(outTok ?? 0).toLocaleString()} out
+                        {reasonTok && reasonTok > 0 ? ` · ${reasonTok.toLocaleString()} thinking` : ''}
+                        {exactCost !== undefined ? (
+                          <span className="ml-1 font-semibold text-emerald-600 dark:text-emerald-400">
+                            ({formatUsd(exactCost)})
+                          </span>
+                        ) : estCost !== undefined ? (
+                          <span className="ml-1 font-medium text-emerald-700 dark:text-emerald-400">
+                            (est. {formatUsd(estCost)})
+                          </span>
+                        ) : null}
+                      </span>
+                    );
+                  }
+                  return (
+                    <span data-testid="last-query-usage">
+                      No queries yet on &quot;{activeAccount.label}&quot;
+                    </span>
+                  );
+                })()}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {activeAccount.liveCreditsInfo ? (
+                  <span
+                    data-testid="credits-remaining-display"
+                    className="inline-flex items-center gap-1 font-medium text-[var(--text-primary)]"
+                    title="Live credits reported directly by OpenRouter /auth/key"
+                  >
+                    {activeAccount.liveCreditsInfo.remainingUsd !== null ? (
+                      <>
+                        <span>Credits left:</span>
+                        <strong className="text-emerald-600 dark:text-emerald-400">
+                          {formatUsd(activeAccount.liveCreditsInfo.remainingUsd)}
+                        </strong>
+                      </>
+                    ) : (
+                      <>
+                        <span>API spent:</span>
+                        <strong>{formatUsd(activeAccount.liveCreditsInfo.usageUsd)}</strong>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      disabled={refreshingCredits}
+                      onClick={async () => {
+                        setRefreshingCredits(true);
+                        try {
+                          await refreshLiveCreditsForAccount(activeAccount.id);
+                        } finally {
+                          setRefreshingCredits(false);
+                        }
+                      }}
+                      aria-label="Refresh live credit balance"
+                      data-testid="refresh-credits-btn"
+                      className="p-0.5 rounded hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${refreshingCredits ? 'animate-spin' : ''}`} />
+                    </button>
+                  </span>
+                ) : activeAccount.userBudgetLimitUsd ? (
+                  (() => {
+                    const spent = activeAccount.localUsageStats?.totalEstimatedCostUsd ?? 0;
+                    const remaining = Math.max(0, activeAccount.userBudgetLimitUsd - spent);
+                    const lowBudget = remaining < activeAccount.userBudgetLimitUsd * 0.15;
+                    return (
+                      <span
+                        data-testid="credits-remaining-display"
+                        className="inline-flex items-center gap-1"
+                        title="Local budget estimate (Gemini, Claude & OpenAI APIs do not expose live account balances to standard keys)"
+                      >
+                        <span>Budget left (est.):</span>
+                        <strong
+                          className={
+                            lowBudget
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          }
+                        >
+                          {formatUsd(remaining)}
+                        </strong>
+                        <span className="opacity-70">/ {formatUsd(activeAccount.userBudgetLimitUsd)}</span>
+                      </span>
+                    );
+                  })()
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setActiveNav('accounts')}
+                    data-testid="credits-remaining-display"
+                    className="hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline cursor-pointer"
+                    title="Gemini, Claude & OpenAI APIs don't expose live dollar balances; set an optional local budget in API Keys"
+                  >
+                    {activeAccount.localUsageStats &&
+                    activeAccount.localUsageStats.totalEstimatedCostUsd > 0
+                      ? `Key spent (est.): ${formatUsd(activeAccount.localUsageStats.totalEstimatedCostUsd)} · Set budget`
+                      : 'Set budget tracker'}
+                  </button>
+                )}
+
+                <a
+                  href={PROVIDER_BILLING_URLS[activeProviderId]}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-0.5 text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+                >
+                  <span>Billing</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            </div>
+          )}
+
           {isDictating && (
             <div
               data-testid="dictation-status-bar"

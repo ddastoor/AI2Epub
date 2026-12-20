@@ -45,15 +45,18 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
     // 3. Configure multiple API keys for same provider + multiple providers + test discovery
     await page.getByTestId('nav-accounts').click();
 
-    const addKey = async (provider: string, label: string, key: string) => {
+    const addKey = async (provider: string, label: string, key: string, budgetUsd?: string) => {
       await page.getByTestId('account-provider-select').selectOption(provider);
       await page.getByTestId('account-label-input').fill(label);
       await page.getByTestId('account-apikey-input').fill(key);
+      if (budgetUsd) {
+        await page.getByTestId('account-budget-input').fill(budgetUsd);
+      }
       await page.getByTestId('account-save-btn').click();
       await expect(page.getByTestId(`provider-accounts-${provider}`)).toContainText(label);
     };
 
-    await addKey('gemini', 'Gemini Key 1 (Personal)', 'AIza-mock-key-1');
+    await addKey('gemini', 'Gemini Key 1 (Personal)', 'AIza-mock-key-1', '20.00');
     await addKey('gemini', 'Gemini Key 2 (Backup)', 'AIza-mock-key-2');
     await addKey('claude', 'Claude Work Key', 'sk-ant-mock-work-key');
     await addKey('openai', 'OpenAI Main Key', 'sk-openai-mock-main');
@@ -130,6 +133,12 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
     await page.getByTestId('chat-send-btn').click();
 
     await expect(page.getByTestId('chat-message-assistant').first()).toContainText('Gemini Response');
+    // Verify on-screen Last Query usage & local estimated budget remaining bar
+    await expect(page.getByTestId('usage-credits-bar')).toBeVisible();
+    await expect(page.getByTestId('last-query-usage')).toContainText('42 in');
+    await expect(page.getByTestId('last-query-usage')).toContainText('210 thinking');
+    await expect(page.getByTestId('credits-remaining-display')).toContainText('Budget left (est.):');
+    await expect(page.getByTestId('credits-remaining-display')).toContainText('$20.00');
     // Assert exact Gemini thinkingConfig payload sent over the wire
     const geminiChatCall = mocks.calls.find(
       (c) => c.provider === 'gemini' && c.method === 'POST',
@@ -477,6 +486,44 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
     await expect(freshPage.getByTestId('raw-models-list-output')).toContainText('models/gemini-3-flash-preview');
     await expect(freshPage.getByTestId('raw-models-list-output')).toContainText('models/gemini-2.5-flash-key1-live');
     await expect(freshPage.getByTestId('raw-models-list-output')).toContainText('models/text-embedding-004');
+
+    // 16. Verify Out-of-Credits recovery (suggests BOTH lighter model AND backup API key) + Live OpenRouter Credits!
+    await freshPage.getByTestId('nav-new-chat').click();
+    await freshPage.getByTestId('model-selector-trigger').click();
+    await freshPage.getByTestId('select-provider-gemini').click();
+    await freshPage.getByTestId('selector-model-dropdown').selectOption('gemini-2.5-pro');
+    await freshPage.getByTestId('model-selector-done').click();
+
+    freshMocks.setForceError({
+      provider: 'gemini',
+      status: 429,
+      message: 'You exceeded your current quota, please check your plan and billing details.',
+    });
+    await freshPage.getByTestId('chat-composer-input').fill('Test quota recovery across keys');
+    await freshPage.getByTestId('chat-send-btn').click();
+    await expect(freshPage.getByTestId('message-error-banner')).toContainText('credits/quota exhausted');
+    await expect(freshPage.getByTestId('switch-and-retry-btn')).toBeVisible();
+    await expect(freshPage.getByTestId('switch-account-retry-btn')).toContainText(
+      'Switch to "Gemini Key 2 (Backup)" & Retry',
+    );
+
+    // Click "Switch to Gemini Key 2 (Backup) & Retry" and confirm recovery succeeds cleanly
+    freshMocks.setForceError(null);
+    await freshPage.getByTestId('switch-account-retry-btn').click();
+    await expect(freshPage.getByTestId('chat-message-assistant').last()).toContainText('Gemini Response');
+    await expect(freshPage.getByTestId('active-account-badge')).toContainText('Gemini Key 2 (Backup)');
+
+    // Switch to OpenRouter and confirm live exact credit balance ($18.75) + exact per-query cost ($0.0024)!
+    await freshPage.getByTestId('model-selector-trigger').click();
+    await freshPage.getByTestId('select-provider-openrouter').click();
+    await freshPage.getByTestId('model-selector-done').click();
+    await expect(freshPage.getByTestId('credits-remaining-display')).toContainText('Credits left:');
+    await expect(freshPage.getByTestId('credits-remaining-display')).toContainText('$18.75');
+
+    await freshPage.getByTestId('chat-composer-input').fill('Check exact OpenRouter cost display');
+    await freshPage.getByTestId('chat-send-btn').click();
+    await expect(freshPage.getByTestId('chat-message-assistant').last()).toContainText('OpenRouter response');
+    await expect(freshPage.getByTestId('last-query-usage')).toContainText('$0.0024');
 
     await freshPage.close();
   });

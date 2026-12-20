@@ -25,6 +25,11 @@ import {
 } from '@/core/models/capability-registry';
 import { getProviderAdapter, ProviderError } from '@/core/providers';
 import {
+  accumulateAccountLocalUsage,
+  computeTurnCost,
+  pickLighterModelForQuotaRecovery,
+} from '@/core/usage/pricing-and-usage';
+import {
   assessConversationContext,
   prepareMessagesForApi,
   type ContextAssessment,
@@ -90,6 +95,7 @@ interface AppContextValue {
     customBaseUrl?: string;
     storageMode: CredentialStorageMode;
     isDefaultForProvider: boolean;
+    userBudgetLimitUsd?: number;
   }) => Promise<AccountProfile>;
   updateAccount: (
     accountId: string,
@@ -99,6 +105,7 @@ interface AppContextValue {
       customBaseUrl?: string;
       storageMode?: CredentialStorageMode;
       isDefaultForProvider?: boolean;
+      userBudgetLimitUsd?: number | null;
     },
   ) => Promise<void>;
   deleteAccount: (accountId: string) => Promise<void>;
@@ -112,6 +119,8 @@ interface AppContextValue {
     discoveredCount: number;
   }>;
   clearUnavailableModelsForAccount: (accountId: string) => Promise<void>;
+  refreshLiveCreditsForAccount: (accountId: string) => Promise<void>;
+  resetLocalUsageForAccount: (accountId: string) => Promise<void>;
 
   // Models & Capability Registry
   models: ModelDefinition[];
@@ -165,6 +174,7 @@ interface AppContextValue {
   stopGeneration: () => void;
   regenerateAssistantMessage: (assistantMessageId: string) => Promise<void>;
   switchModelAndRetryMessage: (assistantMessageId: string, replacementModelId: string) => Promise<void>;
+  switchAccountAndRetryMessage: (assistantMessageId: string, backupAccountId: string) => Promise<void>;
   editAndResendUserMessage: (userMessageId: string, newText: string) => Promise<void>;
   deleteSingleMessage: (messageId: string) => Promise<void>;
   updateContextStrategy: (strategy: ContextStrategyState) => Promise<void>;
@@ -624,6 +634,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             result.rawModelNames && result.rawModelNames.length > 0
               ? result.rawModelNames
               : freshAccount.discoveredRawModelNames,
+          liveCreditsInfo: result.liveCreditsInfo ?? freshAccount.liveCreditsInfo,
           lastModelsSyncedAt: discoveredIds.length > 0 ? now : freshAccount.lastModelsSyncedAt,
           updatedAt: now,
         };
@@ -733,6 +744,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       customBaseUrl?: string;
       storageMode: CredentialStorageMode;
       isDefaultForProvider: boolean;
+      userBudgetLimitUsd?: number;
     }): Promise<AccountProfile> => {
       const now = nowIso();
       const id = createId('acct');
@@ -760,6 +772,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         keyPreview: maskApiKey(input.rawApiKey),
         isDefaultForProvider: shouldBeDefault,
         lastHealthStatus: 'untested',
+        userBudgetLimitUsd:
+          typeof input.userBudgetLimitUsd === 'number' && input.userBudgetLimitUsd > 0
+            ? input.userBudgetLimitUsd
+            : undefined,
         createdAt: now,
         updatedAt: now,
       };
@@ -813,6 +829,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         customBaseUrl?: string;
         storageMode?: CredentialStorageMode;
         isDefaultForProvider?: boolean;
+        userBudgetLimitUsd?: number | null;
       },
     ) => {
       const existing = accounts.find((a) => a.id === accountId);
@@ -855,6 +872,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? maskApiKey(patch.rawApiKey.trim())
             : existing.keyPreview,
         isDefaultForProvider: patch.isDefaultForProvider ?? existing.isDefaultForProvider,
+        userBudgetLimitUsd:
+          patch.userBudgetLimitUsd === null
+            ? undefined
+            : typeof patch.userBudgetLimitUsd === 'number' && patch.userBudgetLimitUsd > 0
+              ? patch.userBudgetLimitUsd
+              : existing.userBudgetLimitUsd,
         updatedAt: now,
       };
 
@@ -1382,14 +1405,69 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [storage, pushToast],
   );
 
+  const refreshLiveCreditsForAccount = useCallback(
+    async (accountId: string) => {
+      const latest = await storage.listAccounts();
+      const target = latest.find((a) => a.id === accountId);
+      if (!target) return;
+      const adapter = getProviderAdapter(target.providerId);
+      if (!adapter.fetchLiveCredits) return;
+      const rawKey = await vault.getSecret(target.credentialRef);
+      if (!rawKey) return;
+      const liveCredits = await adapter.fetchLiveCredits(rawKey, target.customBaseUrl);
+      if (!liveCredits) return;
+      const refreshed = await storage.listAccounts();
+      const freshTarget = refreshed.find((a) => a.id === accountId);
+      if (!freshTarget) return;
+      await storage.saveAccount({
+        ...freshTarget,
+        liveCreditsInfo: liveCredits,
+        updatedAt: nowIso(),
+      });
+      setAccounts(await storage.listAccounts());
+    },
+    [storage, vault],
+  );
+
+  const resetLocalUsageForAccount = useCallback(
+    async (accountId: string) => {
+      const latest = await storage.listAccounts();
+      const target = latest.find((a) => a.id === accountId);
+      if (!target) return;
+      await storage.saveAccount({
+        ...target,
+        localUsageStats: {
+          totalRequests: 0,
+          totalInputTokens: 0,
+          totalOutputTokens: 0,
+          totalReasoningTokens: 0,
+          totalEstimatedCostUsd: 0,
+        },
+        updatedAt: nowIso(),
+      });
+      setAccounts(await storage.listAccounts());
+      pushToast({
+        kind: 'info',
+        title: `Reset local usage counter for "${target.label}"`,
+      });
+    },
+    [storage, pushToast],
+  );
+
   // Core helper to stream an assistant turn against the selected provider/account/model/thinking
   const runAssistantTurn = useCallback(
     async (
       conv: Conversation,
       historyBeforeAssistant: ChatMessage[],
-      override?: { modelId?: string; thinkingSelection?: ThinkingSelection; modelDef?: ModelDefinition },
+      override?: {
+        accountId?: string;
+        modelId?: string;
+        thinkingSelection?: ThinkingSelection;
+        modelDef?: ModelDefinition;
+      },
     ) => {
-      const account = accounts.find((a) => a.id === activeAccountId);
+      const targetAccountId = override?.accountId ?? activeAccountId;
+      const account = accounts.find((a) => a.id === targetAccountId);
       if (!account) {
         pushToast({
           kind: 'warning',
@@ -1504,19 +1582,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           },
         );
 
+        const rawUsage = result.usage ?? lastUsage;
+        const turnCost = computeTurnCost(activeProviderId, modelDef.modelId, rawUsage);
+        const enrichedUsage = rawUsage
+          ? {
+              ...rawUsage,
+              exactCostUsd: turnCost.isExact ? turnCost.costUsd : rawUsage.exactCostUsd,
+              estimatedCostUsd: !turnCost.isExact ? turnCost.costUsd : undefined,
+            }
+          : undefined;
+        const doneAt = nowIso();
+
         const completedMsg: ChatMessage = {
           ...assistantPlaceholder,
           rawMarkdown: result.fullText || accText,
           reasoningSummary: (result.reasoningSummary || accReasoning) || undefined,
-          usageMetadata: result.usage ?? lastUsage,
+          usageMetadata: enrichedUsage,
           apiParameterSnapshot: result.thinkingApiFragment ?? undefined,
           status: 'complete',
-          updatedAt: nowIso(),
+          updatedAt: doneAt,
         };
 
         await storage.saveMessage(completedMsg);
         const finalMessages = [...historyBeforeAssistant, completedMsg];
         setActiveMessages(finalMessages);
+
+        // Persist per-query & cumulative usage stats on this API key profile
+        const latestAccountsForUsage = await storage.listAccounts();
+        const freshAccForUsage = latestAccountsForUsage.find((a) => a.id === account.id);
+        if (freshAccForUsage) {
+          const nextUsageStats = accumulateAccountLocalUsage(
+            freshAccForUsage.localUsageStats,
+            enrichedUsage,
+            turnCost,
+            doneAt,
+          );
+          await storage.saveAccount({
+            ...freshAccForUsage,
+            lastHealthStatus: 'valid',
+            localUsageStats: nextUsageStats,
+            updatedAt: doneAt,
+          });
+          setAccounts(await storage.listAccounts());
+        }
+
+        // Refresh live credit balance after query when supported by provider (e.g. OpenRouter)
+        if (adapter.fetchLiveCredits) {
+          void refreshLiveCreditsForAccount(account.id).catch(() => {});
+        }
 
         const updatedConv: Conversation = {
           ...conv,
@@ -1526,7 +1639,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           activeThinkingSelection: validatedThinking,
           messageCount: finalMessages.length,
           lastMessagePreview: completedMsg.rawMarkdown.replace(/\s+/g, ' ').slice(0, 140),
-          updatedAt: nowIso(),
+          updatedAt: doneAt,
         };
         await storage.saveConversation(updatedConv);
         setActiveConversation(updatedConv);
@@ -1538,7 +1651,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const errMsg = err instanceof Error ? err.message : String(err);
         const guidance = err instanceof ProviderError ? err.guidance : undefined;
+        const errCode = err instanceof ProviderError ? err.code : 'provider_error';
         let suggestedReplacementModelId: string | undefined;
+        let suggestedBackupAccountId: string | undefined;
 
         if (!isAbort && err instanceof ProviderError && err.code === 'model_unavailable') {
           // Auto-hide this retired/blocked model for this specific API key so it won't clutter future chats!
@@ -1586,6 +1701,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           suggestedReplacementModelId =
             parsedReplacement ??
             remainingModels.find((m) => m.modelId !== modelDef.modelId)?.modelId;
+        } else if (
+          !isAbort &&
+          err instanceof ProviderError &&
+          (err.code === 'rate_limit' || err.code === 'out_of_credits')
+        ) {
+          // On quota/rate-limit/out-of-credits errors: never silently switch,
+          // instead suggest the best lighter model AND any configured backup key for this provider!
+          const latestAccounts = await storage.listAccounts();
+          const freshAcc = latestAccounts.find((a) => a.id === account.id) ?? account;
+          const availableModels = resolveModelsForAccountList(activeProviderId, freshAcc, models);
+          const lighter = pickLighterModelForQuotaRecovery(
+            activeProviderId,
+            modelDef.modelId,
+            availableModels,
+          );
+          suggestedReplacementModelId = lighter?.modelId;
+
+          const backupAcc = latestAccounts.find(
+            (a) =>
+              a.providerId === activeProviderId &&
+              a.id !== account.id &&
+              a.lastHealthStatus !== 'invalid',
+          );
+          suggestedBackupAccountId = backupAcc?.id;
         }
 
         const failedOrInterrupted: ChatMessage = {
@@ -1594,10 +1733,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           reasoningSummary: accReasoning || undefined,
           usageMetadata: lastUsage,
           status: isAbort ? 'interrupted' : 'error',
+          errorCode: isAbort ? 'aborted' : errCode,
           errorDetails: isAbort
             ? 'Generation stopped by user. Partial response preserved.'
             : `${errMsg}${guidance ? `\n${guidance}` : ''}`,
           suggestedReplacementModelId,
+          suggestedBackupAccountId,
           updatedAt: nowIso(),
         };
 
@@ -1615,8 +1756,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await refreshConversationList();
 
         if (!isAbort) {
-          // Reflect credential/rate-limit health on the account profile
-          if (err instanceof ProviderError && (err.code === 'invalid_key' || err.code === 'rate_limit')) {
+          // Reflect credential/rate-limit/out-of-credits health on the account profile
+          if (
+            err instanceof ProviderError &&
+            (err.code === 'invalid_key' ||
+              err.code === 'rate_limit' ||
+              err.code === 'out_of_credits')
+          ) {
             const latestAccounts = await storage.listAccounts();
             const freshAcc = latestAccounts.find((a) => a.id === account.id) ?? account;
             await storage.saveAccount({
@@ -1629,15 +1775,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setAccounts(await storage.listAccounts());
           }
           pushToast({
-            kind: err instanceof ProviderError && err.code === 'model_unavailable' ? 'warning' : 'error',
+            kind:
+              err instanceof ProviderError &&
+              (err.code === 'model_unavailable' ||
+                err.code === 'rate_limit' ||
+                err.code === 'out_of_credits')
+                ? 'warning'
+                : 'error',
             title:
               err instanceof ProviderError && err.code === 'model_unavailable'
                 ? `Hidden unavailable model for "${account.label}"`
-                : err instanceof ProviderError
-                  ? err.code.replace('_', ' ')
-                  : 'Request Failed',
+                : err instanceof ProviderError && err.code === 'out_of_credits'
+                  ? `Out of credits / quota on "${account.label}"`
+                  : err instanceof ProviderError
+                    ? err.code.replace('_', ' ')
+                    : 'Request Failed',
             detail:
-              err instanceof ProviderError && err.code === 'model_unavailable' && suggestedReplacementModelId
+              err instanceof ProviderError &&
+              err.code === 'model_unavailable' &&
+              suggestedReplacementModelId
                 ? `${modelDef.modelId} is unavailable on this key. Click "Switch to ${suggestedReplacementModelId} & Retry" below.`
                 : errMsg,
           });
@@ -1662,6 +1818,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       storage,
       preferences.defaultSystemPrompt,
       refreshConversationList,
+      refreshLiveCreditsForAccount,
       pushToast,
     ],
   );
@@ -1821,6 +1978,71 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       preferences.perModelThinkingPrefs,
       preferences.defaultModelByProvider,
       updatePreferences,
+      storage,
+      runAssistantTurn,
+    ],
+  );
+
+  const switchAccountAndRetryMessage = useCallback(
+    async (assistantMessageId: string, backupAccountId: string) => {
+      if (!activeConversation || isStreaming || !backupAccountId) return;
+      const idx = activeMessages.findIndex((m) => m.id === assistantMessageId);
+      if (idx === -1) return;
+      const target = activeMessages[idx];
+      const backupAccount = accounts.find((a) => a.id === backupAccountId);
+      if (!backupAccount) return;
+
+      const targetProvider = backupAccount.providerId;
+      const scoped = resolveModelsForAccountList(targetProvider, backupAccount, models);
+      const chosenDef =
+        scoped.find((m) => m.modelId === activeModelId) ??
+        scoped.find((m) => m.modelId === preferences.defaultModelByProvider[targetProvider]) ??
+        scoped[0] ??
+        getModelById(targetProvider, activeModelId);
+
+      const cap = getEffectiveThinkingCapability(chosenDef);
+      const savedPref = chosenDef ? preferences.perModelThinkingPrefs[chosenDef.compositeId] : undefined;
+      const validated = validateThinkingSelection(cap, savedPref);
+
+      setActiveAccountId(backupAccount.id);
+      if (chosenDef) {
+        setActiveModelId(chosenDef.modelId);
+        setActiveThinkingSelection(validated.selection);
+        setThinkingAdjustmentNotice(validated.adjustmentReason ?? null);
+      }
+
+      const updatedConv: Conversation = {
+        ...activeConversation,
+        activeProviderId: targetProvider,
+        activeAccountId: backupAccount.id,
+        activeModelId: chosenDef?.modelId ?? activeModelId,
+        activeThinkingSelection: validated.selection,
+      };
+      setActiveConversation(updatedConv);
+      await storage.saveConversation(updatedConv);
+
+      const priorMsgs = activeMessages.slice(0, idx);
+      await storage.deleteMessagesAfter(updatedConv.id, target.sequenceIndex - 1);
+      setActiveMessages(priorMsgs);
+
+      await runAssistantTurn(updatedConv, priorMsgs, {
+        accountId: backupAccount.id,
+        modelId: chosenDef?.modelId ?? activeModelId,
+        thinkingSelection: validated.selection,
+        modelDef: chosenDef,
+      });
+    },
+    [
+      activeConversation,
+      isStreaming,
+      activeMessages,
+      accounts,
+      models,
+      activeModelId,
+      preferences.defaultModelByProvider,
+      preferences.perModelThinkingPrefs,
+      resolveModelsForAccountList,
+      getModelById,
       storage,
       runAssistantTurn,
     ],
@@ -2057,6 +2279,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     syncingAccountIds,
     testAndDiscoverForAccount,
     clearUnavailableModelsForAccount,
+    refreshLiveCreditsForAccount,
+    resetLocalUsageForAccount,
     models,
     getModelsForProvider,
     getAllCatalogModelsForProvider,
@@ -2092,6 +2316,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     stopGeneration,
     regenerateAssistantMessage,
     switchModelAndRetryMessage,
+    switchAccountAndRetryMessage,
     editAndResendUserMessage,
     deleteSingleMessage,
     updateContextStrategy,

@@ -3,7 +3,7 @@ import {
   PROVIDERS,
   resolveDiscoveredModel,
 } from '@/core/models/capability-registry';
-import type { MessageUsageMetadata, ModelDefinition } from '@/core/types';
+import type { AccountProfile, MessageUsageMetadata, ModelDefinition } from '@/core/types';
 import {
   classifyHttpError,
   normalizeBaseUrl,
@@ -40,6 +40,7 @@ export class OpenRouterAdapter implements ProviderAdapter {
     const body: Record<string, unknown> = {
       model: request.model.modelId,
       stream: true,
+      usage: { include: true },
       messages: apiMessages,
     };
 
@@ -128,6 +129,7 @@ export class OpenRouterAdapter implements ProviderAdapter {
             prompt_tokens?: number;
             completion_tokens?: number;
             total_tokens?: number;
+            cost?: number;
             completion_tokens_details?: { reasoning_tokens?: number };
           };
           error?: { message?: string };
@@ -159,6 +161,10 @@ export class OpenRouterAdapter implements ProviderAdapter {
             outputTokens: parsed.usage.completion_tokens,
             reasoningTokens: parsed.usage.completion_tokens_details?.reasoning_tokens,
             totalTokens: parsed.usage.total_tokens,
+            exactCostUsd:
+              typeof parsed.usage.cost === 'number' && Number.isFinite(parsed.usage.cost)
+                ? parsed.usage.cost
+                : undefined,
           };
           onChunk({ usage, finishReason: parsed.choices?.[0]?.finish_reason ?? undefined });
         }
@@ -209,6 +215,34 @@ export class OpenRouterAdapter implements ProviderAdapter {
           message: classified.message,
           discoveredModels: [],
         };
+      }
+
+      let liveCreditsInfo: AccountProfile['liveCreditsInfo'] | undefined;
+      if (authRes.ok) {
+        try {
+          const authJson = (await authRes.json()) as {
+            data?: {
+              limit?: number | null;
+              limit_remaining?: number | null;
+              usage?: number;
+              usage_daily?: number;
+              is_free_tier?: boolean;
+            };
+          };
+          const d = authJson.data;
+          if (d && (typeof d.usage === 'number' || typeof d.limit_remaining === 'number' || d.limit !== undefined)) {
+            liveCreditsInfo = {
+              limitUsd: typeof d.limit === 'number' ? d.limit : null,
+              remainingUsd: typeof d.limit_remaining === 'number' ? d.limit_remaining : null,
+              usageUsd: typeof d.usage === 'number' ? d.usage : 0,
+              usageDailyUsd: typeof d.usage_daily === 'number' ? d.usage_daily : undefined,
+              isFreeTier: typeof d.is_free_tier === 'boolean' ? d.is_free_tier : undefined,
+              fetchedAt: new Date().toISOString(),
+            };
+          }
+        } catch {
+          // Non-fatal if custom OpenRouter-compatible endpoint omits auth/key JSON
+        }
       }
 
       const modelsRes = await fetch(`${resolvedBase}/models`, {
@@ -264,6 +298,7 @@ export class OpenRouterAdapter implements ProviderAdapter {
         message: `Key verified. Synced ${discovered.length} OpenRouter models (${rawModelNames.length} total).`,
         discoveredModels: discovered,
         rawModelNames,
+        liveCreditsInfo,
       };
     } catch (err) {
       return {
@@ -271,6 +306,45 @@ export class OpenRouterAdapter implements ProviderAdapter {
         message: `Network error verifying OpenRouter key: ${err instanceof Error ? err.message : String(err)}`,
         discoveredModels: [],
       };
+    }
+  }
+
+  async fetchLiveCredits(
+    apiKey: string,
+    baseUrl?: string,
+    signal?: AbortSignal,
+  ): Promise<AccountProfile['liveCreditsInfo'] | null> {
+    const resolvedBase = normalizeBaseUrl(baseUrl, PROVIDERS.openrouter.defaultBaseUrl);
+    try {
+      const res = await fetch(`${resolvedBase}/auth/key`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${apiKey.trim()}`,
+        },
+        signal,
+      });
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        data?: {
+          limit?: number | null;
+          limit_remaining?: number | null;
+          usage?: number;
+          usage_daily?: number;
+          is_free_tier?: boolean;
+        };
+      };
+      const d = json.data;
+      if (!d) return null;
+      return {
+        limitUsd: typeof d.limit === 'number' ? d.limit : null,
+        remainingUsd: typeof d.limit_remaining === 'number' ? d.limit_remaining : null,
+        usageUsd: typeof d.usage === 'number' ? d.usage : 0,
+        usageDailyUsd: typeof d.usage_daily === 'number' ? d.usage_daily : undefined,
+        isFreeTier: typeof d.is_free_tier === 'boolean' ? d.is_free_tier : undefined,
+        fetchedAt: new Date().toISOString(),
+      };
+    } catch {
+      return null;
     }
   }
 }

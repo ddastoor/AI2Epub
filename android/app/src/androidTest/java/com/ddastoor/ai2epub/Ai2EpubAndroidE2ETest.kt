@@ -292,6 +292,8 @@ class Ai2EpubAndroidE2ETest {
                                   discoveredModelIds: ['gemini-3-flash-preview', 'gemini-2.5-pro'],
                                   discoveredRawModelNames: ['models/gemini-3-flash-preview', 'models/gemini-2.5-pro', 'models/text-embedding-004'],
                                   unavailableModelIds: ['gemini-2.5-pro'],
+                                  userBudgetLimitUsd: 25.0,
+                                  localUsageStats: { totalRequests: 2, totalInputTokens: 500, totalOutputTokens: 900, totalReasoningTokens: 1200, totalEstimatedCostUsd: 0.042 },
                                   lastModelsSyncedAt: '2026-12-20T09:40:00.000Z',
                                   createdAt: '2026-12-20T09:40:00.000Z',
                                   updatedAt: '2026-12-20T09:40:00.000Z'
@@ -346,7 +348,7 @@ class Ai2EpubAndroidE2ETest {
                                 tempDeletedCleanly: deletedConvLookup.item === null && deletedMsgsLookup.items.length === 0,
                                 editionsPreservedAfterDelete: editionsAfterDelete.items.length === 2,
                                 dictationPluginResponded: typeof dictationAvail.available === 'boolean' && typeof dictationAvail.engine === 'string',
-                                accountDiscoveredModelsPersisted: !!(savedLiveAcct && savedLiveAcct.discoveredModelIds && savedLiveAcct.discoveredModelIds.length === 2 && savedLiveAcct.discoveredRawModelNames && savedLiveAcct.discoveredRawModelNames.length === 3 && savedLiveAcct.unavailableModelIds && savedLiveAcct.unavailableModelIds.length === 1)
+                                accountDiscoveredModelsPersisted: !!(savedLiveAcct && savedLiveAcct.discoveredModelIds && savedLiveAcct.discoveredModelIds.length === 2 && savedLiveAcct.discoveredRawModelNames && savedLiveAcct.discoveredRawModelNames.length === 3 && savedLiveAcct.unavailableModelIds && savedLiveAcct.unavailableModelIds.length === 1 && savedLiveAcct.userBudgetLimitUsd === 25 && savedLiveAcct.localUsageStats && savedLiveAcct.localUsageStats.totalRequests === 2)
                               });
                             } catch (e) {
                               window.__e2eAndroidResult = JSON.stringify({ ok: false, error: String(e) });

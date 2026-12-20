@@ -299,7 +299,16 @@ export async function installMockProviderRoutes(page: Page): Promise<MockRouterC
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ data: { label: 'Mock OpenRouter' } }),
+        body: JSON.stringify({
+          data: {
+            label: 'Mock OpenRouter',
+            limit: 25,
+            limit_remaining: 18.75,
+            usage: 6.25,
+            usage_daily: 0.42,
+            is_free_tier: false,
+          },
+        }),
       });
     }
     if (entry.method === 'GET' && entry.url.includes('/models')) {
@@ -322,7 +331,7 @@ export async function installMockProviderRoutes(page: Page): Promise<MockRouterC
     const sse = makeSseBody([
       `data: ${JSON.stringify({
         choices: [{ delta: { content: `OpenRouter response with reasoning=${JSON.stringify(entry.body?.reasoning ?? null)}` } }],
-        usage: { prompt_tokens: 30, completion_tokens: 20, total_tokens: 50 },
+        usage: { prompt_tokens: 30, completion_tokens: 20, total_tokens: 50, cost: 0.0024 },
       })}`,
       'data: [DONE]',
     ]);

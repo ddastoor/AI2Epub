@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import {
   CheckCircle2,
+  Coins,
   Edit3,
+  ExternalLink,
   KeyRound,
   Lock,
   Plus,
   RefreshCw,
+  RotateCcw,
   Shield,
   ShieldAlert,
   Star,
@@ -14,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { AccountProfile, CredentialStorageMode, ProviderId } from '@/core/types';
 import { PROVIDER_LIST, PROVIDERS } from '@/core/models/capability-registry';
+import { formatUsd, PROVIDER_BILLING_URLS } from '@/core/usage/pricing-and-usage';
 import { useApp } from '@/core/store/AppContext';
 
 export const AccountsView: React.FC = () => {
@@ -26,6 +30,7 @@ export const AccountsView: React.FC = () => {
     updateAccount,
     deleteAccount,
     testAndDiscoverForAccount,
+    resetLocalUsageForAccount,
     enableVaultPassphrase,
     unlockVaultPassphrase,
     lockVault,
@@ -39,6 +44,7 @@ export const AccountsView: React.FC = () => {
   const [label, setLabel] = useState('');
   const [rawApiKey, setRawApiKey] = useState('');
   const [customBaseUrl, setCustomBaseUrl] = useState('');
+  const [budgetUsdInput, setBudgetUsdInput] = useState('');
   const [storageMode, setStorageMode] = useState<CredentialStorageMode>('persistent');
   const [isDefault, setIsDefault] = useState(false);
   const [savingKey, setSavingKey] = useState(false);
@@ -53,6 +59,7 @@ export const AccountsView: React.FC = () => {
     setLabel('');
     setRawApiKey('');
     setCustomBaseUrl('');
+    setBudgetUsdInput('');
     setStorageMode('persistent');
     setIsDefault(false);
   };
@@ -61,6 +68,11 @@ export const AccountsView: React.FC = () => {
     e.preventDefault();
     setSavingKey(true);
     try {
+      const parsedBudget = budgetUsdInput.trim() ? Number(budgetUsdInput.trim()) : undefined;
+      const validBudget =
+        parsedBudget !== undefined && Number.isFinite(parsedBudget) && parsedBudget > 0
+          ? parsedBudget
+          : undefined;
       if (editingId) {
         await updateAccount(editingId, {
           label,
@@ -68,6 +80,7 @@ export const AccountsView: React.FC = () => {
           customBaseUrl,
           storageMode,
           isDefaultForProvider: isDefault,
+          userBudgetLimitUsd: budgetUsdInput.trim() === '' ? null : validBudget,
         });
       } else {
         if (!rawApiKey.trim()) {
@@ -81,6 +94,7 @@ export const AccountsView: React.FC = () => {
           customBaseUrl: customBaseUrl.trim() || undefined,
           storageMode,
           isDefaultForProvider: isDefault,
+          userBudgetLimitUsd: validBudget,
         });
       }
       resetForm();
@@ -101,6 +115,7 @@ export const AccountsView: React.FC = () => {
     setLabel(acc.label);
     setRawApiKey('');
     setCustomBaseUrl(acc.customBaseUrl || '');
+    setBudgetUsdInput(acc.userBudgetLimitUsd ? String(acc.userBudgetLimitUsd) : '');
     setStorageMode(acc.storageMode);
     setIsDefault(acc.isDefaultForProvider);
   };
@@ -364,6 +379,27 @@ export const AccountsView: React.FC = () => {
                 <option value="session_only">Session-Only (Memory Only — Cleared on Close)</option>
               </select>
             </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="account-budget" className="block text-xs font-medium mb-1">
+                Optional Local Budget / Starting Credits (USD)
+              </label>
+              <input
+                id="account-budget"
+                type="number"
+                min="0"
+                step="0.01"
+                value={budgetUsdInput}
+                onChange={(e) => setBudgetUsdInput(e.target.value)}
+                placeholder={
+                  providerId === 'openrouter'
+                    ? 'Optional — OpenRouter fetches exact live credits automatically'
+                    : 'e.g. 20.00 (tracks local estimated remaining balance since API does not expose live billing)'
+                }
+                data-testid="account-budget-input"
+                className="w-full px-3 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs"
+              />
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -465,6 +501,68 @@ export const AccountsView: React.FC = () => {
                             <p className="text-xs text-[var(--text-secondary)]">
                               {acc.lastHealthMessage}
                             </p>
+                          )}
+                          {(acc.liveCreditsInfo || acc.userBudgetLimitUsd || acc.localUsageStats) && (
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-secondary)] pt-0.5">
+                              <Coins className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                              {acc.liveCreditsInfo ? (
+                                <span>
+                                  Live OpenRouter balance:{' '}
+                                  <strong className="text-emerald-600 dark:text-emerald-400">
+                                    {acc.liveCreditsInfo.remainingUsd !== null
+                                      ? `${formatUsd(acc.liveCreditsInfo.remainingUsd)} remaining`
+                                      : 'Unlimited'}
+                                  </strong>{' '}
+                                  (spent {formatUsd(acc.liveCreditsInfo.usageUsd)})
+                                </span>
+                              ) : acc.userBudgetLimitUsd ? (
+                                <span>
+                                  Local budget (est.):{' '}
+                                  <strong className="text-emerald-600 dark:text-emerald-400">
+                                    {formatUsd(
+                                      Math.max(
+                                        0,
+                                        acc.userBudgetLimitUsd -
+                                          (acc.localUsageStats?.totalEstimatedCostUsd ?? 0),
+                                      ),
+                                    )}{' '}
+                                    left
+                                  </strong>{' '}
+                                  of {formatUsd(acc.userBudgetLimitUsd)}
+                                </span>
+                              ) : null}
+                              {acc.localUsageStats && acc.localUsageStats.totalRequests > 0 && (
+                                <span>
+                                  · {acc.localUsageStats.totalRequests} quer
+                                  {acc.localUsageStats.totalRequests === 1 ? 'y' : 'ies'} (
+                                  {(
+                                    acc.localUsageStats.totalInputTokens +
+                                    acc.localUsageStats.totalOutputTokens +
+                                    acc.localUsageStats.totalReasoningTokens
+                                  ).toLocaleString()}{' '}
+                                  tok, est. {formatUsd(acc.localUsageStats.totalEstimatedCostUsd)})
+                                </span>
+                              )}
+                              {acc.localUsageStats && acc.localUsageStats.totalRequests > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => resetLocalUsageForAccount(acc.id)}
+                                  className="inline-flex items-center gap-0.5 text-xs text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Reset counter</span>
+                                </button>
+                              )}
+                              <a
+                                href={PROVIDER_BILLING_URLS[acc.providerId]}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-0.5 text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
+                              >
+                                <span>Billing</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            </div>
                           )}
                         </div>
 
