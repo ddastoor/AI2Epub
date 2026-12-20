@@ -278,22 +278,33 @@ export class GeminiAdapter implements ProviderAdapter {
   }
 }
 
-function geminiModelSortScore(modelId: string): number {
+export function geminiModelSortScore(modelId: string): number {
   const id = modelId.toLowerCase();
   let score = 0;
-  if (/^gemini-3(\.\d+)?/.test(id)) score += 500;
-  else if (/^gemini-2\.5/.test(id)) score += 400;
-  else if (/^gemini-2\.0/.test(id)) score += 300;
-  else if (/^gemini-(pro|flash)-latest/.test(id)) score += 260;
-  else if (/^gemini-1\.5/.test(id)) score += 200;
-  else if (/^gemini-/.test(id)) score += 150;
-  else if (/^gemma-/.test(id)) score += 100;
+
+  // Dynamically parse major.minor version (e.g. gemini-4.0 -> 4000, gemini-3.8 -> 3800,
+  // gemini-3.0 / gemini-3 -> 3000, gemini-2.5 -> 2500, gemini-2.0 -> 2000)
+  const geminiVer = /^gemini-(\d+)(?:\.(\d+))?/.exec(id);
+  if (geminiVer) {
+    const major = Number(geminiVer[1]) || 0;
+    const minor = Number(geminiVer[2]) || 0;
+    score += major * 1000 + minor * 100;
+  } else if (/^gemini-(pro|flash)-latest/.test(id)) {
+    score += 2600;
+  } else if (/^gemini-/.test(id)) {
+    score += 1500;
+  } else if (/^gemma-(\d+)(?:\.(\d+))?/.test(id)) {
+    const gemmaVer = /^gemma-(\d+)(?:\.(\d+))?/.exec(id);
+    score += 500 + (Number(gemmaVer?.[1]) || 0) * 100 + (Number(gemmaVer?.[2]) || 0) * 10;
+  } else if (/^gemma-/.test(id)) {
+    score += 500;
+  }
 
   if (id.includes('-pro')) score += 25;
   else if (id.includes('-flash-lite')) score += 10;
   else if (id.includes('-flash')) score += 20;
 
-  // Prefer canonical aliases over dated snapshots (e.g. gemini-2.5-flash over gemini-2.5-flash-preview-04-17)
+  // Prefer canonical/stable aliases over dated snapshots or experimental tags
   if (!/-\d{2,4}(-\d{2})?$/.test(id) && !id.includes('-exp')) score += 8;
   return score;
 }

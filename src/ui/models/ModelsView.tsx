@@ -29,6 +29,7 @@ export const ModelsView: React.FC = () => {
     accounts,
     syncingAccountIds,
     testAndDiscoverForAccount,
+    clearUnavailableModelsForAccount,
     getModelsForProvider,
     getAllCatalogModelsForProvider,
     preferences,
@@ -333,6 +334,22 @@ export const ModelsView: React.FC = () => {
                   </span>
                 )}
               </div>
+
+              {selectedAccount.unavailableModelIds &&
+                selectedAccount.unavailableModelIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => clearUnavailableModelsForAccount(selectedAccount.id)}
+                    data-testid="restore-hidden-models-btn"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200 text-xs font-medium hover:bg-amber-500/20 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>
+                      Restore {selectedAccount.unavailableModelIds.length} hidden unavailable model
+                      {selectedAccount.unavailableModelIds.length === 1 ? '' : 's'}
+                    </span>
+                  </button>
+                )}
 
               {rawNames.length > 0 && (
                 <button

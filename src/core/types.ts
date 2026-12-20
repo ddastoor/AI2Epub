@@ -37,6 +37,8 @@ export interface AccountProfile {
   discoveredModelIds?: string[];
   /** Full raw model names returned by the provider list endpoint (e.g. "models/gemini-2.5-flash") */
   discoveredRawModelNames?: string[];
+  /** Model IDs confirmed retired/unavailable/blocked (404) for this specific API key */
+  unavailableModelIds?: string[];
   /** ISO timestamp when live model discovery last succeeded for this key */
   lastModelsSyncedAt?: string;
   createdAt: string;
@@ -174,6 +176,8 @@ export interface ChatMessage {
   usageMetadata?: MessageUsageMetadata;
   status: MessageStatus;
   errorDetails?: string;
+  /** Optional replacement model ID suggested when a provider returns a 404/unavailable model error */
+  suggestedReplacementModelId?: string;
   createdAt: string;
   updatedAt: string;
 }

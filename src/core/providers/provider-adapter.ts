@@ -10,6 +10,7 @@ import type {
 export type ProviderErrorCode =
   | 'invalid_key'
   | 'rate_limit'
+  | 'model_unavailable'
   | 'unsupported_thinking'
   | 'context_limit'
   | 'network'
@@ -20,6 +21,7 @@ export class ProviderError extends Error {
   readonly code: ProviderErrorCode;
   readonly httpStatus?: number;
   readonly retryAfterSeconds?: number;
+  readonly suggestedReplacementModelId?: string;
   readonly guidance: string;
 
   constructor(options: {
@@ -27,6 +29,7 @@ export class ProviderError extends Error {
     code: ProviderErrorCode;
     httpStatus?: number;
     retryAfterSeconds?: number;
+    suggestedReplacementModelId?: string;
     guidance?: string;
   }) {
     super(options.message);
@@ -34,6 +37,7 @@ export class ProviderError extends Error {
     this.code = options.code;
     this.httpStatus = options.httpStatus;
     this.retryAfterSeconds = options.retryAfterSeconds;
+    this.suggestedReplacementModelId = options.suggestedReplacementModelId;
     this.guidance =
       options.guidance ??
       'Check your API key, selected model, or network connection and retry.';
@@ -146,6 +150,28 @@ export function classifyHttpError(
   }
 
   if (
+    status === 404 ||
+    lower.includes('no longer available') ||
+    lower.includes('model_not_found') ||
+    lower.includes('not found for api version') ||
+    lower.includes('is not supported for generatecontent') ||
+    lower.includes('does not exist or you do not have access') ||
+    lower.includes('has been deprecated') ||
+    lower.includes('has been retired')
+  ) {
+    const suggested = extractSuggestedReplacementModelId(snippet);
+    return new ProviderError({
+      message: `${providerName} API error (${status}): ${snippet}`,
+      code: 'model_unavailable',
+      httpStatus: status,
+      suggestedReplacementModelId: suggested,
+      guidance: suggested
+        ? `This model is unavailable for this API key and has been hidden from its dropdown. Switch to "${suggested}" to retry.`
+        : 'This model is unavailable for this API key and has been hidden from its dropdown. Choose another available model to retry.',
+    });
+  }
+
+  if (
     status === 400 &&
     (lower.includes('thinking') ||
       lower.includes('reasoning') ||
@@ -187,4 +213,30 @@ export function classifyHttpError(
 export function normalizeBaseUrl(customBaseUrl: string | undefined, fallback: string): string {
   const chosen = (customBaseUrl || fallback).trim();
   return chosen.replace(/\/+$/, '');
+}
+
+/**
+ * Extracts a recommended replacement model ID from provider deprecation/404 errors, e.g.:
+ * "This model models/gemini-2.5-pro is no longer available to new users.
+ *  Please update your code to use models/gemini-3.0-flash for the latest features..."
+ */
+export function extractSuggestedReplacementModelId(errorText: string): string | undefined {
+  const patterns = [
+    /(?:update your code to use|please use|switch to|migrate to|replaced by|instead use|try using|try)\s+[`'"]?(?:models\/)?([a-zA-Z0-9][a-zA-Z0-9._:/-]{1,80})[`'"]?/i,
+    /\buse\s+[`'"]?models\/([a-zA-Z0-9][a-zA-Z0-9._:-]{1,80})[`'"]?/i,
+  ];
+  for (const re of patterns) {
+    const match = re.exec(errorText);
+    if (!match?.[1]) continue;
+    const cleaned = match[1].replace(/[.,;:!?)'"`]+$/, '').replace(/^models\//i, '').trim();
+    // Ensure candidate looks like an actual model identifier (contains digit/hyphen/slash or known family)
+    if (
+      cleaned.length >= 2 &&
+      !cleaned.startsWith('http') &&
+      (/[-/\d]/.test(cleaned) || /^(gemini|gemma|claude|gpt|o\d|llama|mistral|deepseek|qwen)/i.test(cleaned))
+    ) {
+      return cleaned;
+    }
+  }
+  return undefined;
 }

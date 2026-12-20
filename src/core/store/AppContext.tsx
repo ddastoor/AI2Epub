@@ -111,6 +111,7 @@ interface AppContextValue {
     message: string;
     discoveredCount: number;
   }>;
+  clearUnavailableModelsForAccount: (accountId: string) => Promise<void>;
 
   // Models & Capability Registry
   models: ModelDefinition[];
@@ -163,6 +164,7 @@ interface AppContextValue {
   sendMessage: (promptText: string) => Promise<void>;
   stopGeneration: () => void;
   regenerateAssistantMessage: (assistantMessageId: string) => Promise<void>;
+  switchModelAndRetryMessage: (assistantMessageId: string, replacementModelId: string) => Promise<void>;
   editAndResendUserMessage: (userMessageId: string, newText: string) => Promise<void>;
   deleteSingleMessage: (messageId: string) => Promise<void>;
   updateContextStrategy: (strategy: ContextStrategyState) => Promise<void>;
@@ -373,6 +375,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       providerAccounts[0];
 
     const providerModels = (() => {
+      const unavailableSet = new Set(defaultAcc?.unavailableModelIds ?? []);
       if (defaultAcc?.discoveredModelIds && defaultAcc.discoveredModelIds.length > 0) {
         const byModelId = new Map(
           mergedModels.filter((m) => m.providerId === prov).map((m) => [m.modelId, m]),
@@ -380,19 +383,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const liveList: ModelDefinition[] = [];
         const seen = new Set<string>();
         for (const id of defaultAcc.discoveredModelIds) {
-          if (seen.has(id)) continue;
+          if (seen.has(id) || unavailableSet.has(id)) continue;
           seen.add(id);
           liveList.push(byModelId.get(id) ?? resolveDiscoveredModel(prov, id, 'discovered'));
         }
         for (const m of mergedModels) {
-          if (m.providerId === prov && m.source === 'manual' && !seen.has(m.modelId)) {
+          if (m.providerId === prov && m.source === 'manual' && !seen.has(m.modelId) && !unavailableSet.has(m.modelId)) {
             seen.add(m.modelId);
             liveList.push(m);
           }
         }
         if (liveList.length > 0) return liveList;
       }
-      return mergedModels.filter((m) => m.providerId === prov);
+      const fallbackAll = mergedModels.filter((m) => m.providerId === prov);
+      const filteredFallback = fallbackAll.filter((m) => !unavailableSet.has(m.modelId));
+      return filteredFallback.length > 0 ? filteredFallback : fallbackAll;
     })();
     const defaultModelId =
       mergedPrefs.defaultModelByProvider[prov] ?? providerModels[0]?.modelId ?? 'gemini-3-flash-preview';
@@ -501,25 +506,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       catalog: ModelDefinition[],
     ): ModelDefinition[] => {
       const providerCatalog = catalog.filter((m) => m.providerId === providerId);
+      const unavailableSet = new Set(account?.unavailableModelIds ?? []);
       if (account?.discoveredModelIds && account.discoveredModelIds.length > 0) {
         const byModelId = new Map(providerCatalog.map((m) => [m.modelId, m]));
         const scoped: ModelDefinition[] = [];
         const seen = new Set<string>();
         for (const id of account.discoveredModelIds) {
-          if (seen.has(id)) continue;
+          if (seen.has(id) || unavailableSet.has(id)) continue;
           seen.add(id);
           scoped.push(byModelId.get(id) ?? resolveDiscoveredModel(providerId, id, 'discovered'));
         }
         // Always retain user-added manual models alongside live-discovered key models
         for (const m of providerCatalog) {
-          if (m.source === 'manual' && !seen.has(m.modelId)) {
+          if (m.source === 'manual' && !seen.has(m.modelId) && !unavailableSet.has(m.modelId)) {
             seen.add(m.modelId);
             scoped.push(m);
           }
         }
         if (scoped.length > 0) return scoped;
       }
-      return providerCatalog;
+      const filteredCatalog = providerCatalog.filter((m) => !unavailableSet.has(m.modelId));
+      return filteredCatalog.length > 0 ? filteredCatalog : providerCatalog;
     },
     [],
   );
@@ -1354,9 +1361,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [activeConversation, storage],
   );
 
+  const clearUnavailableModelsForAccount = useCallback(
+    async (accountId: string) => {
+      const latest = await storage.listAccounts();
+      const target = latest.find((a) => a.id === accountId);
+      if (!target) return;
+      const count = target.unavailableModelIds?.length ?? 0;
+      const updated: AccountProfile = {
+        ...target,
+        unavailableModelIds: [],
+        updatedAt: nowIso(),
+      };
+      await storage.saveAccount(updated);
+      setAccounts(await storage.listAccounts());
+      pushToast({
+        kind: 'info',
+        title: `Restored ${count} hidden model${count === 1 ? '' : 's'} for "${target.label}"`,
+      });
+    },
+    [storage, pushToast],
+  );
+
   // Core helper to stream an assistant turn against the selected provider/account/model/thinking
   const runAssistantTurn = useCallback(
-    async (conv: Conversation, historyBeforeAssistant: ChatMessage[]) => {
+    async (
+      conv: Conversation,
+      historyBeforeAssistant: ChatMessage[],
+      override?: { modelId?: string; thinkingSelection?: ThinkingSelection; modelDef?: ModelDefinition },
+    ) => {
       const account = accounts.find((a) => a.id === activeAccountId);
       if (!account) {
         pushToast({
@@ -1381,13 +1413,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return;
       }
 
+      const targetModelId = override?.modelId ?? activeModelId;
       const modelDef =
-        getModelById(activeProviderId, activeModelId) ??
-        resolveDiscoveredModel(activeProviderId, activeModelId, 'manual');
+        override?.modelDef ??
+        getModelById(activeProviderId, targetModelId) ??
+        resolveDiscoveredModel(activeProviderId, targetModelId, 'discovered');
       const capability = getEffectiveThinkingCapability(modelDef);
       const { selection: validatedThinking } = validateThinkingSelection(
         capability,
-        activeThinkingSelection,
+        override?.thinkingSelection ?? activeThinkingSelection,
       );
 
       const nextSeq =
@@ -1504,6 +1538,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         const errMsg = err instanceof Error ? err.message : String(err);
         const guidance = err instanceof ProviderError ? err.guidance : undefined;
+        let suggestedReplacementModelId: string | undefined;
+
+        if (!isAbort && err instanceof ProviderError && err.code === 'model_unavailable') {
+          // Auto-hide this retired/blocked model for this specific API key so it won't clutter future chats!
+          const latestAccounts = await storage.listAccounts();
+          const freshAccount = latestAccounts.find((a) => a.id === account.id) ?? account;
+          const prevUnavailable = freshAccount.unavailableModelIds ?? [];
+          const nextUnavailable = prevUnavailable.includes(modelDef.modelId)
+            ? prevUnavailable
+            : [...prevUnavailable, modelDef.modelId];
+
+          let nextDiscoveredIds = freshAccount.discoveredModelIds;
+          const parsedReplacement =
+            err.suggestedReplacementModelId && err.suggestedReplacementModelId !== modelDef.modelId
+              ? err.suggestedReplacementModelId
+              : undefined;
+
+          let latestModels = models;
+          if (parsedReplacement) {
+            // Ensure the provider-recommended replacement model exists in our registry & key list
+            if (!latestModels.some((m) => m.providerId === activeProviderId && m.modelId === parsedReplacement)) {
+              const newDef = resolveDiscoveredModel(activeProviderId, parsedReplacement, 'discovered');
+              await storage.saveModel(newDef);
+              latestModels = mergeWithBuiltinModels(await storage.listModels());
+              setModels(latestModels);
+            }
+            if (nextDiscoveredIds && !nextDiscoveredIds.includes(parsedReplacement)) {
+              nextDiscoveredIds = [parsedReplacement, ...nextDiscoveredIds];
+            }
+          }
+
+          const updatedAccount: AccountProfile = {
+            ...freshAccount,
+            unavailableModelIds: nextUnavailable,
+            discoveredModelIds: nextDiscoveredIds,
+            updatedAt: nowIso(),
+          };
+          await storage.saveAccount(updatedAccount);
+          setAccounts(await storage.listAccounts());
+
+          const remainingModels = resolveModelsForAccountList(
+            activeProviderId,
+            updatedAccount,
+            latestModels,
+          );
+          suggestedReplacementModelId =
+            parsedReplacement ??
+            remainingModels.find((m) => m.modelId !== modelDef.modelId)?.modelId;
+        }
 
         const failedOrInterrupted: ChatMessage = {
           ...assistantPlaceholder,
@@ -1514,6 +1597,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           errorDetails: isAbort
             ? 'Generation stopped by user. Partial response preserved.'
             : `${errMsg}${guidance ? `\n${guidance}` : ''}`,
+          suggestedReplacementModelId,
           updatedAt: nowIso(),
         };
 
@@ -1533,8 +1617,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!isAbort) {
           // Reflect credential/rate-limit health on the account profile
           if (err instanceof ProviderError && (err.code === 'invalid_key' || err.code === 'rate_limit')) {
+            const latestAccounts = await storage.listAccounts();
+            const freshAcc = latestAccounts.find((a) => a.id === account.id) ?? account;
             await storage.saveAccount({
-              ...account,
+              ...freshAcc,
               lastHealthStatus: err.code === 'invalid_key' ? 'invalid' : 'rate_limited',
               lastHealthMessage: err.message,
               lastValidatedAt: nowIso(),
@@ -1543,9 +1629,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setAccounts(await storage.listAccounts());
           }
           pushToast({
-            kind: 'error',
-            title: err instanceof ProviderError ? err.code.replace('_', ' ') : 'Request Failed',
-            detail: errMsg,
+            kind: err instanceof ProviderError && err.code === 'model_unavailable' ? 'warning' : 'error',
+            title:
+              err instanceof ProviderError && err.code === 'model_unavailable'
+                ? `Hidden unavailable model for "${account.label}"`
+                : err instanceof ProviderError
+                  ? err.code.replace('_', ' ')
+                  : 'Request Failed',
+            detail:
+              err instanceof ProviderError && err.code === 'model_unavailable' && suggestedReplacementModelId
+                ? `${modelDef.modelId} is unavailable on this key. Click "Switch to ${suggestedReplacementModelId} & Retry" below.`
+                : errMsg,
           });
         }
       } finally {
@@ -1555,6 +1649,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
     [
       accounts,
+      models,
       activeAccountId,
       activeProviderId,
       activeModelId,
@@ -1562,6 +1657,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       vault,
       vaultStatus,
       getModelById,
+      mergeWithBuiltinModels,
+      resolveModelsForAccountList,
       storage,
       preferences.defaultSystemPrompt,
       refreshConversationList,
@@ -1663,6 +1760,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await runAssistantTurn(activeConversation, priorMsgs);
     },
     [activeConversation, isStreaming, activeMessages, storage, runAssistantTurn],
+  );
+
+  const switchModelAndRetryMessage = useCallback(
+    async (assistantMessageId: string, replacementModelId: string) => {
+      if (!activeConversation || isStreaming || !replacementModelId.trim()) return;
+      const idx = activeMessages.findIndex((m) => m.id === assistantMessageId);
+      if (idx === -1) return;
+      const target = activeMessages[idx];
+      const targetProvider = target.providerId ?? activeProviderId;
+
+      let chosenDef = getModelById(targetProvider, replacementModelId);
+      if (!chosenDef) {
+        chosenDef = resolveDiscoveredModel(targetProvider, replacementModelId, 'discovered');
+        await storage.saveModel(chosenDef);
+        setModels(mergeWithBuiltinModels(await storage.listModels()));
+      }
+
+      const cap = getEffectiveThinkingCapability(chosenDef);
+      const savedPref = preferences.perModelThinkingPrefs[chosenDef.compositeId];
+      const validated = validateThinkingSelection(cap, savedPref);
+
+      setActiveModelId(chosenDef.modelId);
+      setActiveThinkingSelection(validated.selection);
+      setThinkingAdjustmentNotice(validated.adjustmentReason ?? null);
+
+      // Update default model for this provider if the previous default was the unavailable model
+      if (preferences.defaultModelByProvider[targetProvider] === target.modelId) {
+        await updatePreferences({
+          defaultModelByProvider: { [targetProvider]: chosenDef.modelId },
+        });
+      }
+
+      const updatedConv: Conversation = {
+        ...activeConversation,
+        activeProviderId: targetProvider,
+        activeModelId: chosenDef.modelId,
+        activeThinkingSelection: validated.selection,
+      };
+      setActiveConversation(updatedConv);
+      await storage.saveConversation(updatedConv);
+
+      const priorMsgs = activeMessages.slice(0, idx);
+      await storage.deleteMessagesAfter(updatedConv.id, target.sequenceIndex - 1);
+      setActiveMessages(priorMsgs);
+
+      await runAssistantTurn(updatedConv, priorMsgs, {
+        modelId: chosenDef.modelId,
+        thinkingSelection: validated.selection,
+        modelDef: chosenDef,
+      });
+    },
+    [
+      activeConversation,
+      isStreaming,
+      activeMessages,
+      activeProviderId,
+      getModelById,
+      mergeWithBuiltinModels,
+      preferences.perModelThinkingPrefs,
+      preferences.defaultModelByProvider,
+      updatePreferences,
+      storage,
+      runAssistantTurn,
+    ],
   );
 
   const editAndResendUserMessage = useCallback(
@@ -1895,6 +2056,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deleteAccount,
     syncingAccountIds,
     testAndDiscoverForAccount,
+    clearUnavailableModelsForAccount,
     models,
     getModelsForProvider,
     getAllCatalogModelsForProvider,
@@ -1929,6 +2091,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     sendMessage,
     stopGeneration,
     regenerateAssistantMessage,
+    switchModelAndRetryMessage,
     editAndResendUserMessage,
     deleteSingleMessage,
     updateContextStrategy,

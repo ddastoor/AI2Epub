@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GeminiAdapter } from '@/core/providers/gemini-adapter';
+import { GeminiAdapter, geminiModelSortScore } from '@/core/providers/gemini-adapter';
 import { ClaudeAdapter } from '@/core/providers/claude-adapter';
+import {
+  classifyHttpError,
+  extractSuggestedReplacementModelId,
+} from '@/core/providers/provider-adapter';
 
 describe('Live Per-Key Model Discovery (Paginated models.list() Equivalent)', () => {
   const originalFetch = globalThis.fetch;
@@ -142,5 +146,48 @@ describe('Live Per-Key Model Discovery (Paginated models.list() Equivalent)', ()
       'claude-sonnet-4-6',
     ]);
     expect(res.rawModelNames).toEqual(['claude-opus-4-6', 'claude-sonnet-4-6']);
+  });
+
+  it('classifies retired/404 models as model_unavailable and extracts suggested replacement model IDs', () => {
+    const google404Body = JSON.stringify({
+      error: {
+        message:
+          'This model models/gemini-2.5-pro is no longer available to new users. Please update your code to use models/gemini-3.0-flash for the latest features and improvements.',
+      },
+    });
+    const err = classifyHttpError('Google Gemini', 404, google404Body);
+    expect(err.code).toBe('model_unavailable');
+    expect(err.suggestedReplacementModelId).toBe('gemini-3.0-flash');
+
+    expect(
+      extractSuggestedReplacementModelId('Model deprecated. Please use claude-sonnet-4-6 instead.'),
+    ).toBe('claude-sonnet-4-6');
+    expect(
+      extractSuggestedReplacementModelId('Please switch to gpt-5 for better results.'),
+    ).toBe('gpt-5');
+  });
+
+  it('dynamically sorts Gemini versions newest-first across 4.x, 3.x, 2.5, 2.0, and Gemma', () => {
+    const unsorted = [
+      'gemma-3-27b-it',
+      'gemini-2.0-flash',
+      'gemini-2.5-flash',
+      'gemini-2.5-pro',
+      'gemini-3.0-flash',
+      'gemini-3.8-flash',
+      'gemini-4.0-pro',
+    ];
+    const sorted = [...unsorted].sort(
+      (a, b) => geminiModelSortScore(b) - geminiModelSortScore(a) || a.localeCompare(b),
+    );
+    expect(sorted).toEqual([
+      'gemini-4.0-pro',
+      'gemini-3.8-flash',
+      'gemini-3.0-flash',
+      'gemini-2.5-pro',
+      'gemini-2.5-flash',
+      'gemini-2.0-flash',
+      'gemma-3-27b-it',
+    ]);
   });
 });

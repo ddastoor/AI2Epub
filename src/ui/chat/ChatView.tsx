@@ -70,9 +70,10 @@ const MessageBubble: React.FC<{
   msg: ChatMessage;
   isStreaming: boolean;
   onRegenerate: (id: string) => void;
+  onSwitchAndRetry: (id: string, replacementModelId: string) => void;
   onEditResend: (id: string, text: string) => void;
   onDelete: (id: string) => void;
-}> = ({ msg, isStreaming, onRegenerate, onEditResend, onDelete }) => {
+}> = ({ msg, isStreaming, onRegenerate, onSwitchAndRetry, onEditResend, onDelete }) => {
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState(msg.rawMarkdown);
@@ -230,13 +231,26 @@ const MessageBubble: React.FC<{
         {(msg.status === 'error' || msg.status === 'interrupted') && msg.errorDetails && (
           <div
             data-testid="message-error-banner"
-            className={`mt-3 p-2.5 rounded-lg text-xs whitespace-pre-wrap border ${
+            className={`mt-3 p-3 rounded-xl text-xs whitespace-pre-wrap border space-y-2.5 ${
               msg.status === 'error'
                 ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
                 : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200'
             }`}
           >
-            {msg.errorDetails}
+            <div>{msg.errorDetails}</div>
+            {msg.status === 'error' && msg.suggestedReplacementModelId && !isStreaming && (
+              <div className="pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => onSwitchAndRetry(msg.id, msg.suggestedReplacementModelId!)}
+                  data-testid="switch-and-retry-btn"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Switch to {msg.suggestedReplacementModelId} &amp; Retry</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -303,6 +317,7 @@ export const ChatView: React.FC = () => {
     sendMessage,
     stopGeneration,
     regenerateAssistantMessage,
+    switchModelAndRetryMessage,
     editAndResendUserMessage,
     deleteSingleMessage,
     renameConversation,
@@ -647,6 +662,7 @@ export const ChatView: React.FC = () => {
                 msg={msg}
                 isStreaming={isStreaming}
                 onRegenerate={regenerateAssistantMessage}
+                onSwitchAndRetry={switchModelAndRetryMessage}
                 onEditResend={editAndResendUserMessage}
                 onDelete={deleteSingleMessage}
               />

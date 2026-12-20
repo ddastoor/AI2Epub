@@ -290,6 +290,10 @@ export const ModelThinkingSelector: React.FC = () => {
                     <span>
                       Live models for &quot;{activeAccount.label}&quot; ({providerModels.length}{' '}
                       available
+                      {activeAccount.unavailableModelIds &&
+                      activeAccount.unavailableModelIds.length > 0
+                        ? ` · ${activeAccount.unavailableModelIds.length} unavailable hidden`
+                        : ''}
                       {activeAccount.lastModelsSyncedAt
                         ? ` · synced ${formatRelativeDate(activeAccount.lastModelsSyncedAt)}`
                         : ''}

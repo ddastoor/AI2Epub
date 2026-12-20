@@ -894,7 +894,7 @@ export function resolveDiscoveredModel(
   let thinkingCapability: ThinkingCapability = UNSUPPORTED_THINKING;
 
   if (providerId === 'gemini') {
-    if (/gemini-3(\.\d+)?-flash/.test(lower)) {
+    if (/gemini-[3-9](\.\d+)?-flash/.test(lower)) {
       thinkingCapability = {
         kind: 'discrete_levels',
         label: 'Thinking Level',
@@ -908,7 +908,7 @@ export function resolveDiscoveredModel(
         defaultValue: 'medium',
         allowOff: false,
       };
-    } else if (/gemini-3(\.\d+)?/.test(lower)) {
+    } else if (/gemini-[3-9](\.\d+)?/.test(lower)) {
       thinkingCapability = {
         kind: 'discrete_levels',
         label: 'Thinking Level',

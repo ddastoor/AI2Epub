@@ -232,7 +232,7 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
 
     // Simulate closing and reopening the browser tab (fresh page in persistent browser context)
     const freshPage = await context.newPage();
-    await installMockProviderRoutes(freshPage);
+    const freshMocks = await installMockProviderRoutes(freshPage);
     await freshPage.goto('./');
 
     // Search in Conversations Archive
@@ -428,9 +428,50 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
       'Prefix note: explain quantum entanglement simply',
     );
 
-    // 14. Verify AI Models view shows live key sync panel & exact raw models.list() API output
+    // 14. Verify auto-hiding retired/404 models + one-click "Switch to <model> & Retry" + Restore in AI Models
+    await freshPage.getByTestId('nav-new-chat').click();
+    await freshPage.getByTestId('model-selector-trigger').click();
+    await freshPage.getByTestId('select-provider-gemini').click();
+    await freshPage.getByTestId('selector-model-dropdown').selectOption('gemini-2.5-pro');
+    await freshPage.getByTestId('model-selector-done').click();
+
+    freshMocks.setForceError({
+      provider: 'gemini',
+      status: 404,
+      message:
+        'This model models/gemini-2.5-pro is no longer available to new users. Please update your code to use models/gemini-3-flash-preview for the latest features and improvements.',
+    });
+    await freshPage.getByTestId('chat-composer-input').fill('Explain SSH tunnelling');
+    await freshPage.getByTestId('chat-send-btn').click();
+    await expect(freshPage.getByTestId('message-error-banner')).toContainText('no longer available to new users');
+    await expect(freshPage.getByTestId('switch-and-retry-btn')).toContainText(
+      'Switch to gemini-3-flash-preview & Retry',
+    );
+
+    // Verify gemini-2.5-pro was automatically hidden from Key 1's dropdown!
+    await freshPage.getByTestId('model-selector-trigger').click();
+    const afterHideModels = await freshPage
+      .getByTestId('selector-model-dropdown')
+      .locator('option')
+      .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value));
+    expect(afterHideModels).not.toContain('gemini-2.5-pro');
+    await expect(freshPage.getByTestId('selector-model-source-note')).toContainText('1 unavailable hidden');
+    await freshPage.getByTestId('model-selector-done').click();
+
+    // Clear simulated 404 and click one-click "Switch to gemini-3-flash-preview & Retry"
+    freshMocks.setForceError(null);
+    await freshPage.getByTestId('switch-and-retry-btn').click();
+    await expect(freshPage.getByTestId('chat-message-assistant').last()).toContainText('Gemini Response');
+    await expect(freshPage.getByTestId('active-model-label')).toContainText('Gemini 3 Flash');
+
+    // 15. Verify AI Models view shows live key sync panel, Restore hidden models button, & exact raw models.list() output
     await freshPage.getByTestId('nav-models').click();
     await expect(freshPage.getByTestId('live-models-sync-panel')).toBeVisible();
+    await expect(freshPage.getByTestId('restore-hidden-models-btn')).toContainText(
+      'Restore 1 hidden unavailable model',
+    );
+    await freshPage.getByTestId('restore-hidden-models-btn').click();
+    await expect(freshPage.getByTestId('restore-hidden-models-btn')).toHaveCount(0);
     await expect(freshPage.getByTestId('raw-models-list-toggle')).toBeVisible();
     await freshPage.getByTestId('raw-models-list-toggle').click();
     await expect(freshPage.getByTestId('raw-models-list-output')).toContainText('models/gemini-3-flash-preview');
