@@ -76,9 +76,17 @@ adb -s "${SERIAL}" shell settings put global transition_animation_scale 0 || tru
 adb -s "${SERIAL}" shell settings put global animator_duration_scale 0 || true
 adb -s "${SERIAL}" logcat -c || true
 
-echo "[android:e2e] Emulator booted in ${ELAPSED}s. Installing Release APK to verify installability..."
+echo "[android:e2e] Emulator booted in ${ELAPSED}s. Installing Release APK to verify installability and unified version..."
+adb -s "${SERIAL}" uninstall com.ddastoor.ai2epub >/dev/null 2>&1 || true
+adb -s "${SERIAL}" uninstall com.ddastoor.ai2epub.test >/dev/null 2>&1 || true
 VERSION="$(node -p "require('./package.json').version")"
 adb -s "${SERIAL}" install -r "${REPO_ROOT}/artifacts/AI-to-EPUB-v${VERSION}.apk"
+INSTALLED_VER="$(adb -s "${SERIAL}" shell dumpsys package com.ddastoor.ai2epub | grep -m1 'versionName=' | tr -d '\r ')"
+echo "[android:e2e] Installed APK metadata: ${INSTALLED_VER}"
+if [[ "${INSTALLED_VER}" != *"versionName=${VERSION}"* ]]; then
+  echo "[android:e2e] ERROR: Installed APK version mismatch! Expected versionName=${VERSION}, got ${INSTALLED_VER}"
+  exit 1
+fi
 adb -s "${SERIAL}" shell am start -n com.ddastoor.ai2epub/.MainActivity
 sleep 3
 adb -s "${SERIAL}" shell am force-stop com.ddastoor.ai2epub
@@ -90,6 +98,9 @@ adb -s "${SERIAL}" install -r "${REPO_ROOT}/android/app/build/outputs/apk/androi
 
 INSTR_OUTPUT="$(adb -s "${SERIAL}" shell am instrument -w -e class com.ddastoor.ai2epub.Ai2EpubAndroidE2ETest com.ddastoor.ai2epub.test/androidx.test.runner.AndroidJUnitRunner 2>&1)"
 echo "${INSTR_OUTPUT}" | tee "${LOG_DIR}/instrumentation.txt"
+
+adb -s "${SERIAL}" uninstall com.ddastoor.ai2epub >/dev/null 2>&1 || true
+adb -s "${SERIAL}" uninstall com.ddastoor.ai2epub.test >/dev/null 2>&1 || true
 
 if ! echo "${INSTR_OUTPUT}" | grep -q "OK (4 tests)"; then
   echo "[android:e2e] ERROR: Android instrumentation E2E suite did not pass all 4 tests!"

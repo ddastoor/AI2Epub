@@ -1,6 +1,6 @@
 {
   "name": "ai-to-epub",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "Multi-Model AI Chat Assistant and Universal Standards-Compliant EPUB 3 Ebook Publisher for Web and Android",
