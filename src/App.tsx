@@ -7,6 +7,7 @@ import { ModelsView } from '@/ui/models/ModelsView';
 import { AccountsView } from '@/ui/accounts/AccountsView';
 import { EpubLibraryView } from '@/ui/epub/EpubLibraryView';
 import { EpubCustomizerModal } from '@/ui/epub/EpubCustomizerModal';
+import { KoboDriveExportModal } from '@/ui/epub/KoboDriveExportModal';
 import { SettingsView } from '@/ui/settings/SettingsView';
 
 const AppWorkspace: React.FC = () => {
@@ -34,6 +35,7 @@ const AppWorkspace: React.FC = () => {
       {activeNav === 'library' && <EpubLibraryView />}
       {activeNav === 'settings' && <SettingsView />}
       <EpubCustomizerModal />
+      <KoboDriveExportModal />
     </AppShell>
   );
 };

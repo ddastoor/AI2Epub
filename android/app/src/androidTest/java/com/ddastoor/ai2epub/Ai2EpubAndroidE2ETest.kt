@@ -286,6 +286,8 @@ class Ai2EpubAndroidE2ETest {
                               var ttsSupport = await C.TextToSpeech.isSupported();
                               await C.TextToSpeech.stop();
                               var pendingShare = await C.SharedIntent.consumePendingShare();
+                              var googleAuthAvail = await C.GoogleAuth.isAvailable();
+                              await C.GoogleAuth.signOut({});
 
                               // Verify AccountProfile with discoveredModelIds & discoveredRawModelNames persists cleanly in Android SQLite
                               await C.NativeDatabase.saveAccount({
@@ -359,6 +361,7 @@ class Ai2EpubAndroidE2ETest {
                                 dictationPluginResponded: typeof dictationAvail.available === 'boolean' && typeof dictationAvail.engine === 'string',
                                 ttsPluginResponded: ttsSupport && ttsSupport.supported === true,
                                 sharedIntentPluginResponded: pendingShare && ('text' in pendingShare),
+                                googleAuthPluginResponded: googleAuthAvail && typeof googleAuthAvail.playServicesAvailable === 'boolean' && googleAuthAvail.customTabsAvailable === true,
                                 productivityFieldsPersisted: !!(convReadback.item && convReadback.item.isPinned === true && convReadback.item.personaId === 'book_author' && msgsRes.items[1].isStarred === true),
                                 anthologyFieldsPersisted: !!(editionsList.items.some(function(e) { return e.id === 'aed_2' && e.isAnthology === true && e.sourceConversationIds && e.sourceConversationIds.length === 2; })),
                                 accountDiscoveredModelsPersisted: !!(savedLiveAcct && savedLiveAcct.discoveredModelIds && savedLiveAcct.discoveredModelIds.length === 2 && savedLiveAcct.discoveredRawModelNames && savedLiveAcct.discoveredRawModelNames.length === 3 && savedLiveAcct.unavailableModelIds && savedLiveAcct.unavailableModelIds.length === 1 && savedLiveAcct.userBudgetLimitUsd === 25 && savedLiveAcct.localUsageStats && savedLiveAcct.localUsageStats.totalRequests === 2)
@@ -402,6 +405,7 @@ class Ai2EpubAndroidE2ETest {
             assertTrue("Native VoiceDictation plugin bridge check failed: $resultJson", resultJson.contains("\\\"dictationPluginResponded\\\":true"))
             assertTrue("Native TextToSpeech plugin bridge check failed: $resultJson", resultJson.contains("\\\"ttsPluginResponded\\\":true"))
             assertTrue("Native SharedIntent plugin bridge check failed: $resultJson", resultJson.contains("\\\"sharedIntentPluginResponded\\\":true"))
+            assertTrue("Native GoogleAuth plugin bridge check failed: $resultJson", resultJson.contains("\\\"googleAuthPluginResponded\\\":true"))
             assertTrue("Android SQLite v2.0.0 productivity fields check failed: $resultJson", resultJson.contains("\\\"productivityFieldsPersisted\\\":true"))
             assertTrue("Android SQLite v2.1.0 anthology fields check failed: $resultJson", resultJson.contains("\\\"anthologyFieldsPersisted\\\":true"))
             assertTrue("Android SQLite discoveredModelIds persistence check failed: $resultJson", resultJson.contains("\\\"accountDiscoveredModelsPersisted\\\":true"))

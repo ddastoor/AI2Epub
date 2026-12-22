@@ -798,10 +798,27 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
     await expect(freshPage.getByTestId('failover-badge')).toContainText('Gemini Key 2 (Backup)');
     freshMocks.setForceError(null);
 
-    // Optional Zero-Backend Google Drive appDataFolder Sync (mocked GIS OAuth + Drive API)
+    // Optional Zero-Backend Google Drive appDataFolder Sync + Export to Kobo (mocked GIS OAuth + Drive API)
     let uploadedDrivePayload = '';
+    const koboCreatedFolders: string[] = [];
+    let koboUploadedToDrive = false;
+
+    await freshPage.route('https://www.googleapis.com/oauth2/v3/userinfo', async (route) => {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          email: 'reader@example.com',
+          name: 'Kobo Reader',
+        }),
+      });
+    });
+
     await freshPage.route('https://www.googleapis.com/drive/v3/**', async (route) => {
       const url = route.request().url();
+      const method = route.request().method();
+      const decodedUrl = decodeURIComponent(url);
+
       if (url.includes('spaces=appDataFolder')) {
         return route.fulfill({
           status: 200,
@@ -848,17 +865,48 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
           }),
         });
       }
+      if (method === 'GET' && url.includes('spaces=drive')) {
+        if (decodedUrl.includes("name = 'Rakuten Kobo'")) {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              files: [{ id: 'kobo_root_folder_id', name: 'Rakuten Kobo' }],
+            }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ files: [] }),
+        });
+      }
+      if (method === 'POST' && url.includes('/drive/v3/files')) {
+        const body = JSON.parse(route.request().postData() || '{}') as { name?: string };
+        if (body.name) koboCreatedFolders.push(body.name);
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ id: 'kobo_sub_folder_id', name: body.name || 'Subfolder' }),
+        });
+      }
       return route.fulfill({ status: 404, body: '{}' });
     });
     await freshPage.route('https://www.googleapis.com/upload/drive/v3/**', async (route) => {
       const post = route.request().postData() || '';
       if (route.request().url().includes('mock_snap_id')) {
         uploadedDrivePayload = post;
+      } else if (route.request().url().includes('uploadType=multipart')) {
+        koboUploadedToDrive = true;
       }
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ id: 'mock_uploaded_id' }),
+        body: JSON.stringify({
+          id: 'mock_uploaded_id',
+          name: 'Uploaded-Kobo-Book.epub',
+          webViewLink: 'https://drive.google.com/file/d/mock_uploaded_id/view',
+        }),
       });
     });
 
@@ -888,6 +936,29 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
     expect(uploadedDrivePayload).toContain('Synced From Phone Drive');
     expect(uploadedDrivePayload).not.toContain('AIza-mock-key-1');
     expect(uploadedDrivePayload).not.toContain('sk-ant-mock-work-key');
+
+    // 21. Verify v2.4.0 Export to Kobo (Google Drive):
+    //     Default "Rakuten Kobo" edit box, customizable directory, unified Google Account,
+    //     Drive upload, remembered path & one-click Reset to "Rakuten Kobo"!
+    await freshPage.getByTestId('nav-library').click();
+    await freshPage.locator('[data-testid^="library-kobo-"]').first().click();
+    await expect(freshPage.getByTestId('kobo-export-modal')).toBeVisible();
+    await expect(freshPage.getByTestId('kobo-connected-email')).toContainText('reader@example.com');
+    await expect(freshPage.getByTestId('kobo-folder-input')).toHaveValue('Rakuten Kobo');
+
+    await freshPage.getByTestId('kobo-folder-input').fill('Rakuten Kobo/Philosophy');
+    await freshPage.getByTestId('kobo-upload-submit-btn').click();
+    await expect(freshPage.getByTestId('kobo-export-success')).toBeVisible();
+    await expect(freshPage.getByTestId('kobo-export-success')).toContainText('My Drive / Rakuten Kobo/Philosophy');
+    expect(koboCreatedFolders).toContain('Philosophy');
+    expect(koboUploadedToDrive).toBe(true);
+    await freshPage.getByTestId('kobo-done-btn').click();
+
+    await freshPage.locator('[data-testid^="library-kobo-"]').first().click();
+    await expect(freshPage.getByTestId('kobo-folder-input')).toHaveValue('Rakuten Kobo/Philosophy');
+    await freshPage.getByTestId('kobo-folder-reset-btn').click();
+    await expect(freshPage.getByTestId('kobo-folder-input')).toHaveValue('Rakuten Kobo');
+    await freshPage.getByTestId('kobo-modal-close').click();
 
     await freshPage.close();
   });

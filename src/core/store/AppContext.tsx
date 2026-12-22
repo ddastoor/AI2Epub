@@ -48,11 +48,19 @@ import {
   type GeneratedEpubArtifact,
 } from '@/core/epub/epub-generator';
 import {
-  requestGoogleDriveAccessToken,
-  revokeGoogleDriveAccessToken,
   syncWorkspaceWithGoogleDrive,
   type GoogleDriveSyncResult,
 } from '@/core/sync/google-drive-sync';
+import {
+  fetchGoogleUserProfile,
+  getEffectiveGoogleOAuthClientIds,
+  GOOGLE_UNIFIED_SCOPES,
+  normalizeDriveFolderPath,
+  uploadEpubToKoboDrive,
+  type GoogleAccountProfile,
+  type KoboDriveUploadResult,
+} from '@/core/sync/kobo-drive-export';
+import { buildEpubFilename } from '@/platform/web/web-delivery';
 import {
   consumeAndroidSharedIntent,
   subscribeAndroidSharedIntent,
@@ -276,14 +284,22 @@ interface AppContextValue {
   ) => Promise<DeliveryResult>;
   getEditionBytes: (edition: EpubEdition) => Promise<Uint8Array | null>;
 
-  // Incoming Android Share-to-AI-to-EPUB & Optional Google Drive Sync
+  // Incoming Android Share-to-AI-to-EPUB, Export to Kobo (Google Drive) & Cloud Sync
   incomingSharedContent: { text: string; subject?: string } | null;
   clearIncomingSharedContent: () => void;
+  koboModalEditionIds: string[];
+  openKoboExportModal: (editionIds: string[]) => void;
+  closeKoboExportModal: () => void;
   driveConnected: boolean;
+  googleUserProfile: GoogleAccountProfile | null;
   driveSyncing: boolean;
-  signInGoogleDrive: () => Promise<void>;
+  signInGoogleDrive: (options?: { forceAccountChooser?: boolean }) => Promise<string | null>;
   syncWithGoogleDrive: (overrideAccessToken?: string) => Promise<GoogleDriveSyncResult | null>;
-  signOutGoogleDrive: () => void;
+  exportEditionsToKoboDrive: (
+    editionIds: string[],
+    options: { folderPath: string; overwriteExisting: boolean },
+  ) => Promise<KoboDriveUploadResult[]>;
+  signOutGoogleDrive: () => Promise<void>;
 
   // Toasts & Reload
   toasts: ToastNotice[];
@@ -340,6 +356,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   } | null>(null);
   const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
   const [driveTokenExpiresAt, setDriveTokenExpiresAt] = useState<number>(0);
+  const [googleUserProfile, setGoogleUserProfile] = useState<GoogleAccountProfile | null>(null);
+  const [koboModalEditionIds, setKoboModalEditionIds] = useState<string[]>([]);
   const [driveSyncing, setDriveSyncing] = useState<boolean>(false);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
@@ -3023,35 +3041,134 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setIncomingSharedContent(null);
   }, []);
 
+  const openKoboExportModal = useCallback((editionIds: string[]) => {
+    if (editionIds.length === 0) return;
+    setKoboModalEditionIds(editionIds);
+  }, []);
+
+  const closeKoboExportModal = useCallback(() => {
+    setKoboModalEditionIds([]);
+  }, []);
+
   const driveConnected = Boolean(driveAccessToken && Date.now() < driveTokenExpiresAt);
 
-  const signInGoogleDrive = useCallback(async () => {
-    const clientId = preferences.googleDriveSync?.clientId?.trim();
-    if (!clientId) {
-      pushToast({
-        kind: 'warning',
-        title: 'Google OAuth Client ID required',
-        detail: 'Save your Google Cloud OAuth Client ID in Settings before signing in.',
+  const signInGoogleDrive = useCallback(
+    async (options?: { forceAccountChooser?: boolean }): Promise<string | null> => {
+      const { webClientId, androidClientId } = getEffectiveGoogleOAuthClientIds(preferences);
+      if (!isAndroidNative && !webClientId) {
+        pushToast({
+          kind: 'warning',
+          title: 'Google OAuth Client ID required',
+          detail: 'Add your Google Cloud Web OAuth Client ID in Settings (or src/config/google-oauth.json) before signing in.',
+        });
+        return null;
+      }
+
+      try {
+        const tokenInfo = await services.googleAuth.signIn({
+          webClientId,
+          androidClientId,
+          scopes: GOOGLE_UNIFIED_SCOPES,
+          forceAccountChooser: options?.forceAccountChooser,
+        });
+        setDriveAccessToken(tokenInfo.accessToken);
+        setDriveTokenExpiresAt(tokenInfo.expiresAt);
+
+        const profile = await fetchGoogleUserProfile(tokenInfo.accessToken);
+        if (profile) {
+          setGoogleUserProfile(profile);
+          await updatePreferences({
+            googleDriveSync: {
+              clientId: preferences.googleDriveSync?.clientId || '',
+              androidClientId: preferences.googleDriveSync?.androidClientId || '',
+              syncEpubBinaries: preferences.googleDriveSync?.syncEpubBinaries ?? true,
+              lastSyncedAt: preferences.googleDriveSync?.lastSyncedAt,
+              connectedEmail: profile.email,
+            },
+          });
+        }
+
+        pushToast({
+          kind: 'success',
+          title: profile?.email ? `Signed in as ${profile.email}` : 'Signed in to Google Drive',
+          detail: 'Ready for Export to Kobo (Rakuten Kobo folder) and optional Google Drive sync.',
+        });
+        return tokenInfo.accessToken;
+      } catch (err) {
+        pushToast({
+          kind: 'error',
+          title: 'Google Sign-In failed',
+          detail: err instanceof Error ? err.message : String(err),
+        });
+        return null;
+      }
+    },
+    [isAndroidNative, preferences, services.googleAuth, updatePreferences, pushToast],
+  );
+
+  const exportEditionsToKoboDrive = useCallback(
+    async (
+      editionIds: string[],
+      options: { folderPath: string; overwriteExisting: boolean },
+    ): Promise<KoboDriveUploadResult[]> => {
+      if (editionIds.length === 0) return [];
+      const normalizedFolder = normalizeDriveFolderPath(options.folderPath);
+
+      let token =
+        driveAccessToken && Date.now() < driveTokenExpiresAt ? driveAccessToken : null;
+      if (!token) {
+        token = await signInGoogleDrive();
+      }
+      if (!token) {
+        throw new Error('Sign in with your Google account to export EPUBs to Kobo via Google Drive.');
+      }
+
+      // Persist remembered Kobo folder path & overwrite preference
+      await updatePreferences({
+        koboDriveFolder: normalizedFolder,
+        koboOverwriteExisting: options.overwriteExisting,
       });
-      return;
-    }
-    try {
-      const tokenInfo = await requestGoogleDriveAccessToken(clientId, 'consent');
-      setDriveAccessToken(tokenInfo.accessToken);
-      setDriveTokenExpiresAt(tokenInfo.expiresAt);
-      pushToast({
-        kind: 'success',
-        title: 'Signed in to Google Drive',
-        detail: 'Connected privately to your hidden Drive appDataFolder (API keys stay local).',
-      });
-    } catch (err) {
-      pushToast({
-        kind: 'error',
-        title: 'Google Sign-In failed',
-        detail: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }, [preferences.googleDriveSync?.clientId, pushToast]);
+
+      const results: KoboDriveUploadResult[] = [];
+      for (const editionId of editionIds) {
+        const edition = await storage.getEdition(editionId);
+        if (!edition) continue;
+        const bytes = await storage.getEditionBinary(edition.binaryStorageKey);
+        if (!bytes) {
+          throw new Error(`EPUB binary missing for "${edition.bookTitle}".`);
+        }
+        const uploaded = await uploadEpubToKoboDrive({
+          accessToken: token,
+          folderPath: normalizedFolder,
+          filename: buildEpubFilename(edition),
+          epubBytes: bytes,
+          overwriteExisting: options.overwriteExisting,
+          description: `${edition.bookTitle} (${edition.editionName}) — Published by AI-to-EPUB`,
+        });
+        results.push(uploaded);
+      }
+
+      if (results.length > 0) {
+        pushToast({
+          kind: 'success',
+          title:
+            results.length === 1
+              ? `Exported "${results[0].finalFilename}" to Kobo`
+              : `Exported ${results.length} EPUBs to Kobo`,
+          detail: `Uploaded to Google Drive → ${normalizedFolder}. Tap Sync on your Kobo e-reader to download.`,
+        });
+      }
+      return results;
+    },
+    [
+      driveAccessToken,
+      driveTokenExpiresAt,
+      signInGoogleDrive,
+      updatePreferences,
+      storage,
+      pushToast,
+    ],
+  );
 
   const syncWithGoogleDrive = useCallback(
     async (overrideAccessToken?: string): Promise<GoogleDriveSyncResult | null> => {
@@ -3096,14 +3213,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [driveAccessToken, driveTokenExpiresAt, storage, preferences, reloadAllData, pushToast],
   );
 
-  const signOutGoogleDrive = useCallback(() => {
-    if (driveAccessToken) {
-      revokeGoogleDriveAccessToken(driveAccessToken);
+  const signOutGoogleDrive = useCallback(async () => {
+    try {
+      await services.googleAuth.signOut(driveAccessToken ?? undefined);
+    } catch {
+      // Ignore revoke network errors
     }
     setDriveAccessToken(null);
     setDriveTokenExpiresAt(0);
-    pushToast({ kind: 'info', title: 'Disconnected from Google Drive' });
-  }, [driveAccessToken, pushToast]);
+    setGoogleUserProfile(null);
+    pushToast({ kind: 'info', title: 'Signed out of Google Account' });
+  }, [driveAccessToken, services.googleAuth, pushToast]);
 
   const value: AppContextValue = {
     isReady,
@@ -3199,10 +3319,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     getEditionBytes,
     incomingSharedContent,
     clearIncomingSharedContent,
+    koboModalEditionIds,
+    openKoboExportModal,
+    closeKoboExportModal,
     driveConnected,
+    googleUserProfile,
     driveSyncing,
     signInGoogleDrive,
     syncWithGoogleDrive,
+    exportEditionsToKoboDrive,
     signOutGoogleDrive,
     toasts,
     pushToast,

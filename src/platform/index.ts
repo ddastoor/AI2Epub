@@ -2,18 +2,21 @@ import { Capacitor } from '@capacitor/core';
 import type {
   CredentialVaultAdapter,
   EpubDeliveryAdapter,
+  GoogleAuthAdapter,
   PlatformStorageAdapter,
   TextToSpeechAdapter,
   VoiceDictationAdapter,
 } from '@/platform/storage-types';
 import {
   AndroidEpubDelivery,
+  AndroidGoogleAuth,
   AndroidKeystoreVault,
   AndroidSqliteStorage,
   AndroidTextToSpeech,
   AndroidVoiceDictation,
 } from '@/platform/android/capacitor-plugins';
 import { WebEpubDelivery } from '@/platform/web/web-delivery';
+import { WebGoogleAuth } from '@/platform/web/web-google-auth';
 import { WebVoiceDictation } from '@/platform/web/web-dictation';
 import { WebIndexedDbStorage } from '@/platform/web/web-storage';
 import { WebTextToSpeech } from '@/platform/web/web-tts';
@@ -26,6 +29,7 @@ export interface PlatformServices {
   readonly delivery: EpubDeliveryAdapter;
   readonly dictation: VoiceDictationAdapter;
   readonly tts: TextToSpeechAdapter;
+  readonly googleAuth: GoogleAuthAdapter;
 }
 
 let cachedServices: PlatformServices | null = null;
@@ -46,6 +50,7 @@ export function getPlatformServices(): PlatformServices {
         delivery: new AndroidEpubDelivery(),
         dictation: new AndroidVoiceDictation(),
         tts: new AndroidTextToSpeech(),
+        googleAuth: new AndroidGoogleAuth(),
       }
     : {
         isAndroidNative: false,
@@ -54,6 +59,7 @@ export function getPlatformServices(): PlatformServices {
         delivery: new WebEpubDelivery(),
         dictation: new WebVoiceDictation(),
         tts: new WebTextToSpeech(),
+        googleAuth: new WebGoogleAuth(),
       };
 
   return cachedServices;

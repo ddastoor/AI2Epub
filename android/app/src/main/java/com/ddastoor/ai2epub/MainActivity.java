@@ -3,6 +3,7 @@ package com.ddastoor.ai2epub;
 import android.content.Intent;
 import android.os.Bundle;
 import com.ddastoor.ai2epub.plugins.EpubDeliveryPlugin;
+import com.ddastoor.ai2epub.plugins.GoogleAuthPlugin;
 import com.ddastoor.ai2epub.plugins.NativeDatabasePlugin;
 import com.ddastoor.ai2epub.plugins.SecureCredentialsPlugin;
 import com.ddastoor.ai2epub.plugins.SharedIntentPlugin;
@@ -19,6 +20,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(VoiceDictationPlugin.class);
         registerPlugin(TextToSpeechPlugin.class);
         registerPlugin(SharedIntentPlugin.class);
+        registerPlugin(GoogleAuthPlugin.class);
         super.onCreate(savedInstanceState);
         SharedIntentPlugin.handleIncomingIntent(getIntent());
     }
@@ -27,6 +29,8 @@ public class MainActivity extends BridgeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        SharedIntentPlugin.handleIncomingIntent(intent);
+        if (!GoogleAuthPlugin.handleOAuthRedirect(intent)) {
+            SharedIntentPlugin.handleIncomingIntent(intent);
+        }
     }
 }

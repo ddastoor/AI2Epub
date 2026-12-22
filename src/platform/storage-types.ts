@@ -142,3 +142,22 @@ export interface TextToSpeechAdapter {
   speak(text: string, options?: TtsSpeakOptions): Promise<void>;
   stop(): Promise<void>;
 }
+
+export interface GoogleAuthSignInOptions {
+  webClientId?: string;
+  androidClientId?: string;
+  scopes?: string[];
+  forceAccountChooser?: boolean;
+}
+
+export interface GoogleAuthTokenResult {
+  accessToken: string;
+  expiresAt: number;
+  method: 'web_gis' | 'play_services' | 'custom_tabs_pkce';
+}
+
+export interface GoogleAuthAdapter {
+  readonly platform: 'web' | 'android';
+  signIn(options: GoogleAuthSignInOptions): Promise<GoogleAuthTokenResult>;
+  signOut(accessToken?: string): Promise<void>;
+}

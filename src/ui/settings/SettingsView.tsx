@@ -37,6 +37,11 @@ import {
 } from '@/core/backup/backup-engine';
 import { ANDROID_RELEASE_SHA1 } from '@/core/sync/google-drive-sync';
 import {
+  DEFAULT_KOBO_DRIVE_FOLDER,
+  getEffectiveGoogleOAuthClientIds,
+  normalizeDriveFolderPath,
+} from '@/core/sync/kobo-drive-export';
+import {
   subscribePwaInstallAvailability,
   triggerPwaInstallPrompt,
 } from '@/platform/web/pwa-register';
@@ -54,6 +59,7 @@ export const SettingsView: React.FC = () => {
     vaultStatus,
     isAndroidNative,
     driveConnected,
+    googleUserProfile,
     driveSyncing,
     signInGoogleDrive,
     syncWithGoogleDrive,
@@ -66,11 +72,25 @@ export const SettingsView: React.FC = () => {
   const [driveClientIdDraft, setDriveClientIdDraft] = useState(
     () => preferences.googleDriveSync?.clientId || '',
   );
+  const [androidClientIdDraft, setAndroidClientIdDraft] = useState(
+    () => preferences.googleDriveSync?.androidClientId || '',
+  );
+  const [koboFolderDraft, setKoboFolderDraft] = useState(
+    () => preferences.koboDriveFolder || DEFAULT_KOBO_DRIVE_FOLDER,
+  );
   const [showDriveSetupGuide, setShowDriveSetupGuide] = useState(false);
+
+  const effectiveOAuthIds = getEffectiveGoogleOAuthClientIds(preferences);
 
   useEffect(() => {
     setDriveClientIdDraft(preferences.googleDriveSync?.clientId || '');
-  }, [preferences.googleDriveSync?.clientId]);
+    setAndroidClientIdDraft(preferences.googleDriveSync?.androidClientId || '');
+    setKoboFolderDraft(preferences.koboDriveFolder || DEFAULT_KOBO_DRIVE_FOLDER);
+  }, [
+    preferences.googleDriveSync?.clientId,
+    preferences.googleDriveSync?.androidClientId,
+    preferences.koboDriveFolder,
+  ]);
 
   useEffect(() => {
     if (isAndroidNative) return;
@@ -600,16 +620,16 @@ export const SettingsView: React.FC = () => {
           </div>
         </section>
 
-        {/* Optional Zero-Backend Google Drive appDataFolder Cloud Sync */}
+        {/* Unified Google Account — Export to Kobo & Optional Google Drive Cloud Sync */}
         <section
           data-testid="settings-cloud-sync-section"
           className="rounded-2xl bg-[var(--surface-card)] border border-[var(--border-subtle)] p-5 space-y-3"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Cloud className="w-4 h-4 text-indigo-500" />
+              <Cloud className="w-4 h-4 text-sky-500" />
               <h2 className="text-sm font-semibold">
-                Optional Cloud Sync — Google Drive (Zero-Backend)
+                Google Account — Export to Kobo &amp; Drive Sync
               </h2>
             </div>
             <button
@@ -617,57 +637,122 @@ export const SettingsView: React.FC = () => {
               onClick={() => setShowDriveSetupGuide((v) => !v)}
               className="text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
             >
-              {showDriveSetupGuide ? 'Hide OAuth Setup Guide' : '5-Minute OAuth Setup Guide'}
+              {showDriveSetupGuide ? 'Hide OAuth Setup Guide' : '3-Minute OAuth Setup Guide'}
             </button>
           </div>
           <p className="text-xs text-[var(--text-secondary)]">
-            AI-to-EPUB stays <strong>100% local-first and works offline</strong> by default. If you
-            want to sync conversations, settings, and EPUB Library editions across your laptop and
-            phone using your own private Google Drive <code>appDataFolder</code> (invisible to other
-            apps), enter your Google Cloud OAuth Client ID below.{' '}
-            <strong>Raw API keys are NEVER uploaded to Google Drive.</strong>
+            Sign in once with your Google account to unlock <strong>Export to Kobo</strong>{' '}
+            (uploads EPUBs straight to your <code>Rakuten Kobo</code> Google Drive directory) AND
+            optional cross-device workspace sync in your private <code>appDataFolder</code>.{' '}
+            <strong>Raw AI API keys are NEVER uploaded to Google Drive.</strong>
           </p>
 
           {showDriveSetupGuide && (
             <div className="p-3 rounded-xl bg-[var(--surface-elevated)] border border-indigo-500/30 text-xs space-y-1.5 text-[var(--text-secondary)]">
               <div className="font-semibold text-[var(--text-primary)]">
-                Quick Setup in Google Cloud Console (Free, Zero Server Required):
+                Quick Setup in Google Cloud Console (Free, Zero Server / Zero Secret Required):
               </div>
               <ol className="list-decimal pl-5 space-y-1">
                 <li>
-                  Create or open a project in Google Cloud Console and enable the{' '}
+                  Create a project in Google Cloud Console and enable the{' '}
                   <strong>Google Drive API</strong>.
                 </li>
                 <li>
-                  Under <strong>OAuth consent screen</strong>, add yourself as a Test User and add
-                  scope <code>https://www.googleapis.com/auth/drive.appdata</code>.
+                  Under <strong>Google Auth Platform → Audience / Test Users</strong>, add your
+                  Google email as a Test User, and under <strong>Data Access</strong> enable scopes{' '}
+                  <code>https://www.googleapis.com/auth/drive</code> and{' '}
+                  <code>https://www.googleapis.com/auth/drive.appdata</code>.
                 </li>
                 <li>
                   Create a <strong>Web application</strong> OAuth 2.0 Client ID with Authorized
                   JavaScript Origin: <code>https://ddastoor.github.io</code>.
                 </li>
                 <li>
-                  (Optional for Android OAuth) Release APK SHA-1 fingerprint:{' '}
+                  Create an <strong>Android</strong> OAuth 2.0 Client ID with Package Name{' '}
+                  <code>com.ddastoor.ai2epub</code> and SHA-1 fingerprint:{' '}
                   <code className="break-all">{ANDROID_RELEASE_SHA1}</code>
                 </li>
               </ol>
             </div>
           )}
 
+          {/* Default Kobo Google Drive Directory */}
           <div className="flex flex-wrap items-end gap-2">
             <div className="flex-1 min-w-[220px]">
               <label className="block text-xs font-medium mb-1">
-                Google Cloud OAuth 2.0 Client ID
+                Default Kobo Google Drive Directory
+              </label>
+              <input
+                type="text"
+                value={koboFolderDraft}
+                onChange={(e) => setKoboFolderDraft(e.target.value)}
+                placeholder={DEFAULT_KOBO_DRIVE_FOLDER}
+                data-testid="settings-kobo-folder-input"
+                className="w-full px-3 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs"
+              />
+            </div>
+            <button
+              type="button"
+              data-testid="settings-kobo-folder-save"
+              onClick={() => {
+                const normalized = normalizeDriveFolderPath(koboFolderDraft);
+                setKoboFolderDraft(normalized);
+                updatePreferences({ koboDriveFolder: normalized });
+                pushToast({
+                  kind: 'success',
+                  title: `Default Kobo folder set to "${normalized}"`,
+                });
+              }}
+              className="px-3.5 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:border-indigo-400 text-xs font-semibold cursor-pointer"
+            >
+              Save Folder
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                Web OAuth 2.0 Client ID{' '}
+                {effectiveOAuthIds.hasHardcodedWeb && !driveClientIdDraft && (
+                  <span className="text-emerald-600 dark:text-emerald-400">(built-in active)</span>
+                )}
               </label>
               <input
                 type="text"
                 value={driveClientIdDraft}
                 onChange={(e) => setDriveClientIdDraft(e.target.value)}
-                placeholder="1234567890-xxxxxxxx.apps.googleusercontent.com"
+                placeholder={
+                  effectiveOAuthIds.hasHardcodedWeb
+                    ? 'Using built-in Web Client ID (enter to override)'
+                    : '1234567890-xxxx.apps.googleusercontent.com'
+                }
                 data-testid="gdrive-client-id-input"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs font-mono"
               />
             </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                Android OAuth 2.0 Client ID{' '}
+                {effectiveOAuthIds.hasHardcodedAndroid && !androidClientIdDraft && (
+                  <span className="text-emerald-600 dark:text-emerald-400">(built-in active)</span>
+                )}
+              </label>
+              <input
+                type="text"
+                value={androidClientIdDraft}
+                onChange={(e) => setAndroidClientIdDraft(e.target.value)}
+                placeholder={
+                  effectiveOAuthIds.hasHardcodedAndroid
+                    ? 'Using built-in Android Client ID (enter to override)'
+                    : '1234567890-yyyy.apps.googleusercontent.com'
+                }
+                data-testid="gdrive-android-client-id-input"
+                className="w-full px-3 py-2 rounded-xl bg-[var(--surface-elevated)] border border-[var(--border-subtle)] text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               data-testid="gdrive-save-client-btn"
@@ -675,15 +760,17 @@ export const SettingsView: React.FC = () => {
                 updatePreferences({
                   googleDriveSync: {
                     clientId: driveClientIdDraft.trim(),
+                    androidClientId: androidClientIdDraft.trim(),
                     syncEpubBinaries: preferences.googleDriveSync?.syncEpubBinaries ?? true,
                     lastSyncedAt: preferences.googleDriveSync?.lastSyncedAt,
+                    connectedEmail: preferences.googleDriveSync?.connectedEmail,
                   },
                 });
-                pushToast({ kind: 'success', title: 'Saved Google OAuth Client ID' });
+                pushToast({ kind: 'success', title: 'Saved Google OAuth Client IDs' });
               }}
               className="px-3.5 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)] hover:border-indigo-400 text-xs font-semibold cursor-pointer"
             >
-              Save Client ID
+              Save Client IDs
             </button>
           </div>
 
@@ -696,30 +783,35 @@ export const SettingsView: React.FC = () => {
                 updatePreferences({
                   googleDriveSync: {
                     clientId: driveClientIdDraft.trim(),
+                    androidClientId: androidClientIdDraft.trim(),
                     syncEpubBinaries: e.target.checked,
                     lastSyncedAt: preferences.googleDriveSync?.lastSyncedAt,
+                    connectedEmail: preferences.googleDriveSync?.connectedEmail,
                   },
                 })
               }
               className="rounded text-indigo-600"
             />
-            <span>Sync immutable EPUB ebook files in addition to conversations &amp; settings</span>
+            <span>Sync immutable EPUB ebook files during workspace Cloud Sync</span>
           </label>
 
           <div className="flex flex-wrap items-center gap-2 pt-1">
             {!driveConnected ? (
               <button
                 type="button"
-                disabled={!driveClientIdDraft.trim()}
-                onClick={signInGoogleDrive}
+                disabled={!isAndroidNative && !driveClientIdDraft.trim() && !effectiveOAuthIds.hasHardcodedWeb}
+                onClick={() => signInGoogleDrive()}
                 data-testid="gdrive-signin-btn"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-45 text-white text-xs font-semibold cursor-pointer"
               >
                 <Cloud className="w-3.5 h-3.5" />
-                <span>Sign in with Google Drive</span>
+                <span>Sign in with Google</span>
               </button>
             ) : (
               <>
+                <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                  Signed in{googleUserProfile?.email ? `: ${googleUserProfile.email}` : ''}
+                </span>
                 <button
                   type="button"
                   disabled={driveSyncing}
@@ -728,7 +820,14 @@ export const SettingsView: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${driveSyncing ? 'animate-spin' : ''}`} />
-                  <span>{driveSyncing ? 'Syncing...' : 'Sync Now (Bi-Directional Merge)'}</span>
+                  <span>{driveSyncing ? 'Syncing...' : 'Sync Workspace Now'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => signInGoogleDrive({ forceAccountChooser: true })}
+                  className="px-3 py-2 rounded-xl border border-[var(--border-subtle)] text-xs font-medium cursor-pointer"
+                >
+                  Switch Account
                 </button>
                 <button
                   type="button"

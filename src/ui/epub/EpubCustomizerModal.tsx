@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  CloudUpload,
   Download,
   ExternalLink,
   Eye,
@@ -57,6 +58,7 @@ export const EpubCustomizerModal: React.FC = () => {
     createEpubEdition,
     createAnthologyEpubEdition,
     deliverEdition,
+    openKoboExportModal,
     pushToast,
     setActiveNav,
   } = useApp();
@@ -470,6 +472,16 @@ export const EpubCustomizerModal: React.FC = () => {
               >
                 <ExternalLink className="w-4 h-4" />
                 <span>Send to Kindle</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="epub-export-kobo-btn"
+                onClick={() => openKoboExportModal([createdArtifact.edition.id])}
+                className="flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                <CloudUpload className="w-4 h-4" />
+                <span>Export to Kobo (Google Drive)</span>
               </button>
 
               {isAndroidNative && (

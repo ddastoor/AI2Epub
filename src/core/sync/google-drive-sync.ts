@@ -6,6 +6,7 @@ import type {
 } from '@/core/types';
 import type { PlatformStorageAdapter } from '@/platform/storage-types';
 import { base64ToBytes, bytesToBase64 } from '@/core/utils/crypto';
+import { GOOGLE_UNIFIED_SCOPES } from '@/core/sync/kobo-drive-export';
 
 export const DRIVE_APPDATA_SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 export const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -93,11 +94,12 @@ export function loadGoogleIdentityScript(): Promise<void> {
 
 export async function requestGoogleDriveAccessToken(
   clientId: string,
-  prompt: '' | 'consent' = 'consent',
+  prompt: '' | 'consent' | 'select_account' = 'consent',
+  scopes: string[] = GOOGLE_UNIFIED_SCOPES,
 ): Promise<{ accessToken: string; expiresAt: number }> {
   const cleanId = clientId.trim();
   if (!cleanId) {
-    throw new Error('Enter your Google Cloud OAuth Client ID first.');
+    throw new Error('Google OAuth Web Client ID is not configured yet.');
   }
   await loadGoogleIdentityScript();
   const gw = window as unknown as GoogleGisWindow;
@@ -109,7 +111,7 @@ export async function requestGoogleDriveAccessToken(
   return new Promise((resolve, reject) => {
     const client = oauth2.initTokenClient({
       client_id: cleanId,
-      scope: DRIVE_APPDATA_SCOPE,
+      scope: scopes.join(' '),
       callback: (resp) => {
         if (resp.error || !resp.access_token) {
           reject(new Error(resp.error || 'Google Sign-In was cancelled or failed.'));

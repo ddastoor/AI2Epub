@@ -18,6 +18,9 @@ import type {
   DictationCallbacks,
   DictationState,
   EpubDeliveryAdapter,
+  GoogleAuthAdapter,
+  GoogleAuthSignInOptions,
+  GoogleAuthTokenResult,
   PlatformStorageAdapter,
   StorageStats,
   TextToSpeechAdapter,
@@ -144,12 +147,27 @@ interface SharedIntentNative {
   ): Promise<PluginListenerHandle>;
 }
 
+interface GoogleAuthNative {
+  isAvailable(): Promise<{ playServicesAvailable: boolean; customTabsAvailable: boolean }>;
+  authorize(options: {
+    scopes?: string[];
+    androidClientId?: string;
+    forceAccountChooser?: boolean;
+  }): Promise<{
+    accessToken: string;
+    expiresIn?: number;
+    method: 'play_services' | 'custom_tabs_pkce';
+  }>;
+  signOut(options?: { accessToken?: string }): Promise<void>;
+}
+
 const SecureCredentials = registerPlugin<SecureCredentialsNative>('SecureCredentials');
 const NativeDatabase = registerPlugin<NativeDatabaseNative>('NativeDatabase');
 const EpubDelivery = registerPlugin<EpubDeliveryNative>('EpubDelivery');
 const VoiceDictation = registerPlugin<VoiceDictationNative>('VoiceDictation');
 const TextToSpeech = registerPlugin<TextToSpeechNative>('TextToSpeech');
 const SharedIntent = registerPlugin<SharedIntentNative>('SharedIntent');
+const GoogleAuth = registerPlugin<GoogleAuthNative>('GoogleAuth');
 
 export async function consumeAndroidSharedIntent(): Promise<{ text: string; subject?: string } | null> {
   try {
@@ -546,5 +564,27 @@ export class AndroidTextToSpeech implements TextToSpeechAdapter {
     } finally {
       await this.clearListeners();
     }
+  }
+}
+
+export class AndroidGoogleAuth implements GoogleAuthAdapter {
+  readonly platform = 'android' as const;
+
+  async signIn(options: GoogleAuthSignInOptions): Promise<GoogleAuthTokenResult> {
+    const res = await GoogleAuth.authorize({
+      scopes: options.scopes,
+      androidClientId: options.androidClientId,
+      forceAccountChooser: options.forceAccountChooser,
+    });
+    const expiresInSec = Number(res.expiresIn) || 3500;
+    return {
+      accessToken: res.accessToken,
+      expiresAt: Date.now() + expiresInSec * 1000,
+      method: res.method || 'play_services',
+    };
+  }
+
+  async signOut(accessToken?: string): Promise<void> {
+    await GoogleAuth.signOut({ accessToken });
   }
 }

@@ -4,6 +4,7 @@ import {
   BookOpen,
   CheckCircle2,
   CheckSquare,
+  CloudUpload,
   Download,
   ExternalLink,
   Eye,
@@ -34,6 +35,7 @@ export const EpubLibraryView: React.FC = () => {
     deleteEdition,
     openConversation,
     openEpubCustomizer,
+    openKoboExportModal,
     pushToast,
   } = useApp();
 
@@ -219,22 +221,39 @@ export const EpubLibraryView: React.FC = () => {
               </button>
               <span className="text-[var(--text-secondary)]">{selectedIds.size} selected</span>
             </div>
-            <button
-              type="button"
-              disabled={selectedIds.size === 0 || batchExporting}
-              onClick={handleBatchExport}
-              data-testid="library-batch-zip-btn"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-semibold cursor-pointer"
-            >
-              <Archive className="w-3.5 h-3.5" />
-              <span>
-                {batchExporting
-                  ? 'Bundling...'
-                  : isAndroidNative
-                    ? `Save Selected to Device (${selectedIds.size})`
-                    : `Download Selected as ZIP (${selectedIds.size})`}
-              </span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={selectedIds.size === 0 || batchExporting}
+                onClick={() => {
+                  const orderedIds = visibleEditions
+                    .filter((e) => selectedIds.has(e.id))
+                    .map((e) => e.id);
+                  openKoboExportModal(orderedIds);
+                }}
+                data-testid="library-batch-kobo-btn"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white font-semibold cursor-pointer"
+              >
+                <CloudUpload className="w-3.5 h-3.5" />
+                <span>Export Selected to Kobo ({selectedIds.size})</span>
+              </button>
+              <button
+                type="button"
+                disabled={selectedIds.size === 0 || batchExporting}
+                onClick={handleBatchExport}
+                data-testid="library-batch-zip-btn"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-semibold cursor-pointer"
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>
+                  {batchExporting
+                    ? 'Bundling...'
+                    : isAndroidNative
+                      ? `Save Selected to Device (${selectedIds.size})`
+                      : `Download Selected as ZIP (${selectedIds.size})`}
+                </span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -428,6 +447,16 @@ export const EpubLibraryView: React.FC = () => {
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>Send to Kindle</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid={`library-kobo-${ed.id}`}
+                      onClick={() => openKoboExportModal([ed.id])}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium cursor-pointer"
+                    >
+                      <CloudUpload className="w-3.5 h-3.5" />
+                      <span>Export to Kobo</span>
                     </button>
 
                     {isAndroidNative && (

@@ -358,11 +358,15 @@ export interface AutoFailoverConfig {
 }
 
 export interface GoogleDriveSyncConfig {
-  /** User-supplied Google Cloud OAuth 2.0 Client ID for zero-backend Drive appDataFolder sync */
+  /** Optional override for Web OAuth 2.0 Client ID (falls back to hardcoded repo config) */
   clientId: string;
+  /** Optional override for Android OAuth 2.0 Client ID (falls back to hardcoded repo config) */
+  androidClientId?: string;
   /** Also sync immutable EPUB binaries alongside conversations, settings, and library metadata */
   syncEpubBinaries: boolean;
   lastSyncedAt?: string;
+  /** Cached email of the last connected Google account for UI display */
+  connectedEmail?: string;
 }
 
 export interface AppPreferences {
@@ -383,6 +387,10 @@ export interface AppPreferences {
   customFollowUpChips?: string[];
   /** Last EPUB export customization settings remembered for effortless re-exports */
   lastEpubSettings?: Partial<EpubExportSettings>;
+  /** Remembered Google Drive directory for Export to Kobo (default: "Rakuten Kobo") */
+  koboDriveFolder?: string;
+  /** Whether Export to Kobo overwrites an EPUB with the exact same filename (default: true) */
+  koboOverwriteExisting?: boolean;
   /** Opt-in transparent auto-failover rules on 429/out-of-credits */
   autoFailoverConfig?: AutoFailoverConfig;
   /** Optional zero-backend Google Drive appDataFolder cloud sync configuration */
