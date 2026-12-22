@@ -4,14 +4,34 @@ import {
   DEFAULT_KOBO_DRIVE_FOLDER,
   ensureDriveFolderPath,
   escapeDriveQueryLiteral,
+  getEffectiveGoogleOAuthClientIds,
   normalizeDriveFolderPath,
   parseDriveFolderPath,
   uploadEpubToKoboDrive,
 } from '@/core/sync/kobo-drive-export';
 
-describe('Export to Kobo via Google Drive (v2.4.0)', () => {
+describe('Export to Kobo via Google Drive (v2.4.x)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('resolves hardcoded Google OAuth Web and Android Client IDs and honors Settings overrides', () => {
+    const builtIn = getEffectiveGoogleOAuthClientIds();
+    expect(builtIn.hasHardcodedWeb).toBe(true);
+    expect(builtIn.hasHardcodedAndroid).toBe(true);
+    expect(builtIn.webClientId).toMatch(/\.apps\.googleusercontent\.com$/);
+    expect(builtIn.androidClientId).toMatch(/\.apps\.googleusercontent\.com$/);
+    expect(builtIn.webClientId).not.toBe(builtIn.androidClientId);
+
+    const overridden = getEffectiveGoogleOAuthClientIds({
+      googleDriveSync: {
+        clientId: 'custom-web.apps.googleusercontent.com',
+        androidClientId: 'custom-android.apps.googleusercontent.com',
+        syncEpubBinaries: true,
+      },
+    });
+    expect(overridden.webClientId).toBe('custom-web.apps.googleusercontent.com');
+    expect(overridden.androidClientId).toBe('custom-android.apps.googleusercontent.com');
   });
 
   it('defaults folder path to "Rakuten Kobo" and normalizes custom nested paths cleanly', () => {

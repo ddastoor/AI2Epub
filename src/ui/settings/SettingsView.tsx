@@ -969,6 +969,24 @@ export const SettingsView: React.FC = () => {
               <span>Web App (GitHub Pages)</span>
               <ExternalLink className="w-3 h-3" />
             </a>
+            <a
+              href={`${GITHUB_PAGES_URL}privacy.html`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline"
+            >
+              <span>Privacy Policy</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+            <a
+              href={`${GITHUB_PAGES_URL}terms.html`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline"
+            >
+              <span>Terms of Service</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
           </div>
         </section>
       </div>

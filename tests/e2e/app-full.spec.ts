@@ -767,6 +767,12 @@ test.describe('AI-to-EPUB Full Headless Browser End-to-End Acceptance Suite', ()
     expect(swRes.status()).toBe(200);
     const icon192Res = await freshPage.request.get('./icons/icon-192.png');
     expect(icon192Res.status()).toBe(200);
+    const privacyRes = await freshPage.request.get('./privacy.html');
+    expect(privacyRes.status()).toBe(200);
+    expect(await privacyRes.text()).toContain('Privacy Policy for AI-to-EPUB');
+    const termsRes = await freshPage.request.get('./terms.html');
+    expect(termsRes.status()).toBe(200);
+    expect(await termsRes.text()).toContain('Terms of Service for AI-to-EPUB');
 
     // Enable Opt-In Auto-Failover in Settings & verify automatic transparent failover Key 1 -> Key 2 on 429!
     await freshPage.getByTestId('nav-settings').click();
